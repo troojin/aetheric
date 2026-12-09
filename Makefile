@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = ModMenu
 
-ModMenu_FILES = src/Tweak.mm src/hooks/Hooks.mm src/fs/VirtualFS.mm src/runtime/network/OverrideNetworking.mm src/runtime/env/OverrideEnvAPI.mm src/runtime/env/OverrideEnvLib.mm src/runtime/env/OverrideEnvRoblox.mm src/runtime/bridge/ScriptBridge.mm src/menu/OverrideMenu.mm src/ui/ModMenuView.mm
+ModMenu_FILES = src/Tweak.mm src/hooks/Hooks.mm src/fs/VirtualFS.mm src/runtime/network/Networking.mm src/runtime/env/API.mm src/runtime/env/Lib.mm src/runtime/env/Roblox.mm src/runtime/bridge/ScriptBridge.mm src/menu/Menu.mm src/ui/MenuView.mm
 ModMenu_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore Security UniformTypeIdentifiers
 ModMenu_CFLAGS = -fobjc-arc -Isrc
 

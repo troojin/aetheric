@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
-#import "menu/AethericMenu.h"
-#import "ui/ModMenuView.h"
+#import "menu/Menu.h"
+#import "ui/MenuView.h"
 #import "fs/VirtualFS.h"
 #import "runtime/bridge/ScriptBridge.h"
 #import "crash/CrashReporter.h"

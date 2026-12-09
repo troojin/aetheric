@@ -2,8 +2,8 @@
 #import <objc/runtime.h>
 #import <stdint.h>
 #import "hooks/Hooks.h"
-#import "ui/ModMenuView.h"
-#import "menu/AethericMenu.h"
+#import "ui/MenuView.h"
+#import "menu/Menu.h"
 
 static NSMutableDictionary<NSString *, NSValue *> *origIMPs(void) {
     static NSMutableDictionary<NSString *, NSValue *> *dict = nil;

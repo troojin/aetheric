@@ -1,5 +1,5 @@
 #import "hooks/Hooks.h"
-#import "menu/AethericMenu.h"
+#import "menu/Menu.h"
 #import "crash/CrashReporter.h"
 
 __attribute__((constructor))

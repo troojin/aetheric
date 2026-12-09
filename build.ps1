@@ -89,13 +89,13 @@ if (-not (Test-Path $luauLib)) {
   "$root\src\crash\CrashReporter.mm" `
   "$root\src\hooks\Hooks.mm" `
   "$root\src\fs\VirtualFS.mm" `
-  "$root\src\runtime\network\AethericNetworking.mm" `
-  "$root\src\runtime\env\AethericEnvAPI.mm" `
-  "$root\src\runtime\env\AethericEnvLib.mm" `
-  "$root\src\runtime\env\AethericEnvRoblox.mm" `
+  "$root\src\runtime\network\Networking.mm" `
+  "$root\src\runtime\env\API.mm" `
+  "$root\src\runtime\env\Lib.mm" `
+  "$root\src\runtime\env\Roblox.mm" `
   "$root\src\runtime\bridge\ScriptBridge.mm" `
-  "$root\src\menu\AethericMenu.mm" `
-  "$root\src\ui\ModMenuView.mm" `
+  "$root\src\menu\Menu.mm" `
+  "$root\src\ui\MenuView.mm" `
   -x none `
   $luauLib `
   -o "$root\ModMenu.dylib"

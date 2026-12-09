@@ -1,6 +1,6 @@
 #pragma once
 
-#include "runtime/bridge/AethericLuaAPI.h"
+#include "runtime/bridge/LuaAPI.h"
 
 void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api);
 void AethericAttachThreadEnv(lua_State *L);

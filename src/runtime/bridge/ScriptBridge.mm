@@ -13,12 +13,12 @@
 #include "Luau/Compiler.h"
 #include "Luau/Parser.h"
 #import "config/Offsets.h"
-#import "runtime/env/AethericEnvAPI.h"
-#import "runtime/bridge/AethericLuaAPI.h"
+#import "runtime/env/API.h"
+#import "runtime/bridge/LuaAPI.h"
 #import "runtime/bridge/ScriptBridge.h"
-#import "ui/ModMenuView.h"
+#import "ui/MenuView.h"
 #import "crash/CrashReporter.h"
-#import "runtime/network/AethericNetworking.h"
+#import "runtime/network/Networking.h"
 
 namespace {
 

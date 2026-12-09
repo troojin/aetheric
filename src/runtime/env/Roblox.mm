@@ -1,11 +1,11 @@
-#include "runtime/env/AethericEnvInternal.h"
+#include "runtime/env/Internal.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
-#import "ui/ModMenuView.h"
+#import "ui/MenuView.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -163,20 +163,66 @@ static void pushRawInstancePtr(lua_State *L, void *instPtr) {
 static int sOrigNewIndexRef = 0;
 static int sOrigConnectRef = 0;
 static int sOrigOnceRef = 0;
+static int sOrigSigNamecallRef = 0;
 static int sOrigBindRef = 0;
 static int sOrigUnbindRef = 0;
 static int sOrigIndexRef = 0;
 static int sOrigNamecallRef = 0;
+static int sOrigRequireRef = 0;
 static lua_CFunction sOrigIndexC = nullptr;
 static lua_CFunction sOrigNewIndexC = nullptr;
 static lua_CFunction sOrigNamecallC = nullptr;
 static lua_CFunction sOrigConnectC = nullptr;
 static lua_CFunction sOrigOnceC = nullptr;
+static lua_CFunction sOrigSigNamecallC = nullptr;
 static lua_CFunction sOrigBindC = nullptr;
 static lua_CFunction sOrigUnbindC = nullptr;
 static lua_CFunction sOrigRequireC = nullptr;
 static void *sGameInstancePtr = nullptr;
 static uint32_t sRuntimeSignalTag = 0;
+static std::unordered_map<lua_State *, uint32_t> sRequireSavedIdentities;
+
+static int hookForwardCont(lua_State *L, int status);
+static int forwardOrigYieldable(lua_State *L, int origRef);
+
+static int requireCont(lua_State *L, int status) {
+    (void)status;
+    uint32_t prevId = 8;
+    bool hasSaved = false;
+    os_unfair_lock_lock(&gRobloxLock);
+    auto it = sRequireSavedIdentities.find(L);
+    if (it != sRequireSavedIdentities.end()) {
+        prevId = it->second;
+        sRequireSavedIdentities.erase(it);
+        hasSaved = true;
+    }
+    os_unfair_lock_unlock(&gRobloxLock);
+    if (hasSaved && gEnvLua.set_identity) {
+        gEnvLua.set_identity(L, prevId);
+    }
+    return gEnvLua.gettop(L);
+}
+
+static int hook_requireLua(lua_State *L) {
+    if (!envIsExecutorThread(L)) {
+        return sOrigRequireC ? sOrigRequireC(L) : forwardOrigYieldable(L, sOrigRequireRef);
+    }
+    uint32_t prevId = gEnvLua.get_identity ? gEnvLua.get_identity(L) : 8;
+    if (gEnvLua.set_identity) {
+        gEnvLua.set_identity(L, 2);
+    }
+    int ret = sOrigRequireC ? sOrigRequireC(L) : forwardOrigYieldable(L, sOrigRequireRef);
+    if (ret < 0) {
+        os_unfair_lock_lock(&gRobloxLock);
+        sRequireSavedIdentities[L] = prevId;
+        os_unfair_lock_unlock(&gRobloxLock);
+        return -1;
+    }
+    if (gEnvLua.set_identity) {
+        gEnvLua.set_identity(L, prevId);
+    }
+    return ret;
+}
 
 static uint32_t getLuaSignalTagSafe(void) {
     if (sRuntimeSignalTag != 0) {
@@ -337,41 +383,6 @@ static int hook_onNewIndexLua(lua_State *L) {
     return forwardOrigYieldable(L, sOrigNewIndexRef);
 }
 
-static int trackedConnCont(lua_State *L, int status) {
-    (void)status;
-    return gEnvLua.gettop(L);
-}
-
-static int trackedConnTrampoline(lua_State *L) {
-    const auto *off = gEnvLua.offsets;
-    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
-    auto *funcTv = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
-    uint8_t *cl = reinterpret_cast<uint8_t *>(funcTv->value);
-    auto *upv = reinterpret_cast<AethericTValue *>(cl + off->closureCUpvals);
-    uint64_t connId = static_cast<uint64_t>(upv[0].value);
-
-    os_unfair_lock_lock(&gRobloxLock);
-    auto it = gConnById.find(connId);
-    TrackedConnection *tc = (it != gConnById.end()) ? it->second : nullptr;
-    bool run = tc && tc->enabled && tc->connected && tc->callbackRef != 0;
-    int cbRef = run ? tc->callbackRef : 0;
-    os_unfair_lock_unlock(&gRobloxLock);
-
-    if (!run) {
-        return 0;
-    }
-
-    gEnvLua.getref(L, cbRef);
-    gEnvLua.insert(L, 1);
-    void *fnPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 1);
-    uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
-        return -1;
-    }
-    return gEnvLua.gettop(L);
-}
-
 static int interceptSignalConnectLua(lua_State *L, lua_CFunction origC, int origRef) {
     if (!origC && origRef == 0) {
         return 0;
@@ -393,9 +404,6 @@ static int interceptSignalConnectLua(lua_State *L, lua_CFunction origC, int orig
     os_unfair_lock_lock(&gRobloxLock);
     uint64_t cid = gNextConnId++;
     os_unfair_lock_unlock(&gRobloxLock);
-    gEnvLua.pushlightuserdata(L, reinterpret_cast<void *>(static_cast<uintptr_t>(cid)), 0);
-    gEnvLua.pushcclosurek(L, trackedConnTrampoline, "ovr_conn", 1, trackedConnCont);
-    gEnvLua.replace(L, 2);
 
     int ret = 0;
     if (origC) {
@@ -443,6 +451,48 @@ static int hook_luaSignalConnect(lua_State *L) {
 
 static int hook_luaSignalOnce(lua_State *L) {
     return interceptSignalConnectLua(L, sOrigOnceC, sOrigOnceRef);
+}
+
+static int hook_onSignalNamecallLua(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    uint8_t *ts = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
+    if (ts) {
+        const char *method = reinterpret_cast<const char *>(ts + off->tstringData);
+        if (method) {
+            if (strcmp(method, "Connect") == 0 || strcmp(method, "connect") == 0) {
+                if (sOrigConnectC || sOrigConnectRef != 0) {
+                    return interceptSignalConnectLua(L, sOrigConnectC, sOrigConnectRef);
+                }
+            } else if (strcmp(method, "Once") == 0 || strcmp(method, "once") == 0) {
+                if (sOrigOnceC || sOrigOnceRef != 0) {
+                    return interceptSignalConnectLua(L, sOrigOnceC, sOrigOnceRef);
+                }
+            }
+        }
+    }
+    *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall) = ts;
+    if (sOrigSigNamecallC) {
+        return sOrigSigNamecallC(L);
+    }
+    if (sOrigSigNamecallRef != 0) {
+        return forwardOrigYieldable(L, sOrigSigNamecallRef);
+    }
+    if (!ts) {
+        return envRaiseError(L, "No namecall method");
+    }
+    const char *method = reinterpret_cast<const char *>(ts + off->tstringData);
+    gEnvLua.getfield(L, 1, method);
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TFUNCTION) {
+        return envRaiseError(L, "attempt to call a non-function value");
+    }
+    gEnvLua.insert(L, 1);
+    void *fnPtr = gEnvLua.toobject(L, 1);
+    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 1);
+    uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
+    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
+        return -1;
+    }
+    return gEnvLua.gettop(L);
 }
 
 static int l_cloneref(lua_State *L) {
@@ -2198,8 +2248,6 @@ static int l_setclipboard(lua_State *L) {
     return 0;
 }
 
-static int sOrigRequireRef = 0;
-
 static void installCClosureHook(lua_State *L, int targetIdx, lua_CFunction wrapper, const char *debugName, int *outOrigRef) {
     if (!outOrigRef || *outOrigRef != 0 || gEnvLua.type(L, targetIdx) != AETHERIC_LUA_TFUNCTION) {
         return;
@@ -2306,12 +2354,64 @@ static void installLazyLuaHooks(lua_State *L) {
         gEnvLua.getfield(L, sigIdx, "Once");
         patchDirectOrHook(-1, hook_luaSignalOnce, "once_hook", &sOrigOnceC, &sOrigOnceRef);
         gEnvLua.settop(L, sigIdx);
+
+        if (gEnvLua.getmetatable(L, sigIdx)) {
+            int sigMtIdx = gEnvLua.gettop(L);
+            gEnvLua.getfield(L, sigMtIdx, "__namecall");
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+                patchDirectOrHook(-1, hook_onSignalNamecallLua, "sig_namecall_hook", &sOrigSigNamecallC, &sOrigSigNamecallRef);
+            } else {
+                gEnvLua.settop(L, sigMtIdx);
+                int wasRO = gEnvLua.getreadonly ? gEnvLua.getreadonly(L, sigMtIdx) : 0;
+                if (wasRO && gEnvLua.setreadonly) {
+                    gEnvLua.setreadonly(L, sigMtIdx, 0);
+                }
+                gEnvLua.pushcclosurek(L, hook_onSignalNamecallLua, "sig_namecall_hook", 0, hookForwardCont);
+                gEnvLua.rawsetfield(L, sigMtIdx, "__namecall");
+                if (wasRO && gEnvLua.setreadonly) {
+                    gEnvLua.setreadonly(L, sigMtIdx, 1);
+                }
+            }
+            gEnvLua.settop(L, sigIdx);
+        }
     }
     gEnvLua.settop(L, gameIdx);
 
+    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "require");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+        auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+        uint8_t *cl = tv ? reinterpret_cast<uint8_t *>(tv->value) : nullptr;
+        const auto *off = gEnvLua.offsets;
+        if (cl && *reinterpret_cast<uint8_t *>(cl + off->closureIsC) &&
+            *reinterpret_cast<uint8_t *>(cl + off->closureNupvalues) == 0) {
+            lua_CFunction curF = *reinterpret_cast<lua_CFunction *>(cl + off->closureF);
+            if (curF && curF != hook_requireLua) {
+                sOrigRequireC = curF;
+            }
+        } else {
+            sOrigRequireRef = gEnvLua.ref(L, -1);
+        }
+        gEnvLua.settop(L, -2);
+        gEnvLua.getref(L, gGenvRef);
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.pushcclosurek(L, hook_requireLua, "require", 0, requireCont);
+            gEnvLua.setfield(L, -2, "require");
+        }
+        gEnvLua.settop(L, -2);
+    } else {
+        gEnvLua.settop(L, -2);
+    }
+
+    int ncTypeAfter = -1;
+    if (gEnvLua.getmetatable(L, gameIdx)) {
+        gEnvLua.getfield(L, -1, "__namecall");
+        ncTypeAfter = gEnvLua.type(L, -1);
+        gEnvLua.settop(L, gameIdx);
+    }
+
     gEnvLua.settop(L, startTop);
     gLazyLuaHooksInstalled = true;
-    [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Instance hooks active (game=%p idx=%p)", sGameInstancePtr, (void *)sOrigIndexC]];
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Instance hooks active (game=%p idx=%p nc=%p ncType=%d sigNc=%p conn=%p)", sGameInstancePtr, (void *)sOrigIndexC, (void *)sOrigNamecallC, ncTypeAfter, (void *)sOrigSigNamecallC, (void *)sOrigConnectC]];
 }
 
 static void renderDrawingsOnMainThread(void) {

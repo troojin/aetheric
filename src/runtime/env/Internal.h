@@ -6,7 +6,7 @@
 #include <string>
 
 #include "config/Offsets.h"
-#include "runtime/bridge/AethericLuaAPI.h"
+#include "runtime/bridge/LuaAPI.h"
 
 static constexpr uint64_t AETHERIC_EXECUTOR_CAP_BIT = 1ULL << 63;
 static constexpr uint64_t AETHERIC_FULL_CAPS = 0xFFFFFFFFFFFFFFFFULL;

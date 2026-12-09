@@ -1,4 +1,4 @@
-#include "runtime/env/AethericEnvInternal.h"
+#include "runtime/env/Internal.h"
 
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -7,7 +7,7 @@
 #import <Security/Security.h>
 
 #include "fs/VirtualFS.h"
-#include "runtime/network/AethericNetworking.h"
+#include "runtime/network/Networking.h"
 
 #include <ctype.h>
 #include <os/lock.h>

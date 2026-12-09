@@ -1,5 +1,5 @@
-#include "runtime/env/AethericEnvAPI.h"
-#include "runtime/env/AethericEnvInternal.h"
+#include "runtime/env/API.h"
+#include "runtime/env/Internal.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
@@ -2182,6 +2182,31 @@ void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
     }
     gEnvLua.setfield(L, envIdx, "debug");
     gEnvLua.settop(L, envIdx);
+
+    gEnvLua.getfield(L, envIdx, "bit32");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        gEnvLua.setfield(L, envIdx, "bit");
+    } else {
+        gEnvLua.settop(L, envIdx);
+    }
+
+    gEnvLua.getfield(L, envIdx, "_G");
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TTABLE) {
+        gEnvLua.settop(L, envIdx);
+        gEnvLua.createtable(L, 0, 16);
+        gEnvLua.setfield(L, envIdx, "_G");
+    } else {
+        gEnvLua.settop(L, envIdx);
+    }
+
+    gEnvLua.getfield(L, envIdx, "shared");
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TTABLE) {
+        gEnvLua.settop(L, envIdx);
+        gEnvLua.createtable(L, 0, 16);
+        gEnvLua.setfield(L, envIdx, "shared");
+    } else {
+        gEnvLua.settop(L, envIdx);
+    }
 
     envRegisterAliases(L, kCheckCallerAliases, 1, l_checkcaller);
     envRegisterAliases(L, kIsOurThreadAliases, 1, l_isourthread);
