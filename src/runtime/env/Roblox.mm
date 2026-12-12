@@ -2699,6 +2699,8 @@ void envEnsureLazyLuaHooks(lua_State *L) {
 
 static bool gRobloxLogConnected = false;
 static int gRobloxLogWarmupFrames = 0;
+static bool gAntiAfkConnected = false;
+static int gAntiAfkPulseFrames = 0;
 static void *sMsgTypeInfoPtr = nullptr;
 static void *sMsgTypeWarnPtr = nullptr;
 static void *sMsgTypeErrPtr = nullptr;
@@ -2824,8 +2826,131 @@ static void ensureRobloxLogCapture(lua_State *L) {
     gEnvLua.settop(L, savedTop);
 }
 
+static bool isAntiAfkEnabled(void) {
+    NSDictionary *dict = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"aetheric-menu-settings"];
+    if (!dict || dict[@"antiAfk"] == nil) {
+        return YES;
+    }
+    return [dict[@"antiAfk"] boolValue];
+}
+
+static void pulseVirtualUser(lua_State *L) {
+    if (!L || !gEnvLua.getfield || !gEnvLua.pushstring || !gEnvLua.pushvalue || !gEnvLua.settop || !gEnvLua.type) {
+        return;
+    }
+    int savedTop = gEnvLua.gettop(L);
+    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    int gameIdx = gEnvLua.gettop(L);
+    gEnvLua.getfield(L, gameIdx, "GetService");
+    gEnvLua.pushvalue(L, gameIdx);
+    gEnvLua.pushstring(L, "VirtualUser");
+    if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+        int vuIdx = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, vuIdx, "CaptureController");
+        gEnvLua.pushvalue(L, vuIdx);
+        envSafePCall(L, 1, 0, 0);
+
+        gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "Vector2");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.getfield(L, -1, "new");
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION && envSafePCall(L, 0, 1, 0) == 0) {
+                int vecIdx = gEnvLua.gettop(L);
+                gEnvLua.getfield(L, vuIdx, "ClickButton2");
+                if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+                    gEnvLua.pushvalue(L, vuIdx);
+                    gEnvLua.pushvalue(L, vecIdx);
+                    envSafePCall(L, 2, 0, 0);
+                }
+            }
+        }
+    }
+    gEnvLua.settop(L, savedTop);
+}
+
+static int antiAfkIdledListener(lua_State *L) {
+    if (isAntiAfkEnabled()) {
+        pulseVirtualUser(L);
+    }
+    return 0;
+}
+
+static void ensureAntiAfk(lua_State *L) {
+    if (!L || !isAntiAfkEnabled()) {
+        return;
+    }
+    if (gAntiAfkConnected) {
+        gAntiAfkPulseFrames++;
+        if (gAntiAfkPulseFrames >= 5400) {
+            gAntiAfkPulseFrames = 0;
+            pulseVirtualUser(L);
+        }
+        return;
+    }
+    if (gRobloxLogWarmupFrames < 60) {
+        return;
+    }
+    if (!gEnvLua.newthread || !gEnvLua.gettop || !gEnvLua.settop || !gEnvLua.getfield ||
+        !gEnvLua.pushvalue || !gEnvLua.pushstring || !gEnvLua.pushcclosurek || !gEnvLua.type) {
+        return;
+    }
+    const auto *off = gEnvLua.offsets;
+    int savedTop = gEnvLua.gettop(L);
+    lua_State *co = gEnvLua.newthread(L);
+    if (!co) {
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    if (gEnvLua.getthreaddata) {
+        void *extra = gEnvLua.getthreaddata(co);
+        if (extra) {
+            *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(extra) + 0x30) = 8;
+            *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(extra) + 0x38) = AETHERIC_FULL_CAPS;
+            *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(extra) + 0x48) = AETHERIC_FULL_CAPS;
+        }
+    }
+    gEnvLua.getfield(co, AETHERIC_LUA_GLOBALSINDEX, "game");
+    if (gEnvLua.type(co, -1) != AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.settop(co, 0);
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    int gameIdx = gEnvLua.gettop(co);
+    gEnvLua.getfield(co, gameIdx, "GetService");
+    gEnvLua.pushvalue(co, gameIdx);
+    gEnvLua.pushstring(co, "Players");
+    if (envSafePCall(co, 2, 1, 0) != 0 || gEnvLua.type(co, -1) != AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.settop(co, 0);
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    gEnvLua.getfield(co, -1, "LocalPlayer");
+    if (gEnvLua.type(co, -1) != AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.settop(co, 0);
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    gEnvLua.getfield(co, -1, "Idled");
+    if (gEnvLua.type(co, -1) == AETHERIC_LUA_TUSERDATA) {
+        int sigIdx = gEnvLua.gettop(co);
+        gEnvLua.getfield(co, sigIdx, "Connect");
+        gEnvLua.pushvalue(co, sigIdx);
+        gEnvLua.pushcclosurek(co, antiAfkIdledListener, "aetheric_anti_afk", 0, nullptr);
+        if (envSafePCall(co, 2, 1, 0) == 0) {
+            gAntiAfkConnected = true;
+        }
+    }
+    (void)off;
+    gEnvLua.settop(co, 0);
+    gEnvLua.settop(L, savedTop);
+}
+
 void envPumpNetworkingAndDrawingFrame(lua_State *L) {
     ensureRobloxLogCapture(L);
+    ensureAntiAfk(L);
     envPumpWebSocketQueue(L);
     pumpPaintSignals(L);
     renderDrawingsOnMainThread();
@@ -2834,6 +2959,8 @@ void envPumpNetworkingAndDrawingFrame(lua_State *L) {
 void envResetRobloxAndDrawingState(void) {
     gRobloxLogConnected = false;
     gRobloxLogWarmupFrames = 0;
+    gAntiAfkConnected = false;
+    gAntiAfkPulseFrames = 0;
     sMsgTypeInfoPtr = nullptr;
     sMsgTypeWarnPtr = nullptr;
     sMsgTypeErrPtr = nullptr;

@@ -22,6 +22,15 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
         with open(plist_path, "rb") as f:
             info = plistlib.load(f)
 
+        bg_modes = info.get("UIBackgroundModes")
+        if not isinstance(bg_modes, list):
+            bg_modes = []
+        if "audio" not in bg_modes:
+            bg_modes.append("audio")
+            info["UIBackgroundModes"] = bg_modes
+            with open(plist_path, "wb") as f:
+                plistlib.dump(info, f)
+
         exe_name = info["CFBundleExecutable"]
         exe_path = os.path.join(app_dir, exe_name)
 

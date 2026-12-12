@@ -479,7 +479,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     }
 
     NSString *preview = report.length > 900 ? [[report substringToIndex:900] stringByAppendingString:@"\n..."] : report;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Aetheric Crash Report"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Aetheric Crash Detected"
                                                                    message:preview
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Copy Crash"

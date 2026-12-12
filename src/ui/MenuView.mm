@@ -140,6 +140,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 @property (nonatomic, assign) BOOL menuHidden;
 @property (nonatomic, assign) BOOL exited;
 @property (nonatomic, assign) BOOL executeFromClipboardMode;
+@property (nonatomic, assign) BOOL antiAfk;
+@property (nonatomic, assign) BOOL bgKeepAlive;
 
 @property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *savedScripts;
 @property (nonatomic, strong) UITextField *homeSearchField;
@@ -173,6 +175,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 @property (nonatomic, strong) UISwitch *swipeSwitch;
 @property (nonatomic, strong) UISwitch *logoSwitch;
 @property (nonatomic, strong) UISwitch *logoClickSwitch;
+@property (nonatomic, strong) UISwitch *antiAfkSwitch;
+@property (nonatomic, strong) UISwitch *bgKeepAliveSwitch;
 @property (nonatomic, strong) UISegmentedControl *sideControl;
 
 @property (nonatomic, strong) UIView *sheetModal;
@@ -249,6 +253,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     self.sidebarOnLeft = dict[@"left"] ? [dict[@"left"] boolValue] : NO;
     self.floatingLogoClickable = dict[@"logoClick"] ? [dict[@"logoClick"] boolValue] : YES;
     self.executeFromClipboardMode = dict[@"clipMode"] ? [dict[@"clipMode"] boolValue] : NO;
+    self.antiAfk = dict[@"antiAfk"] ? [dict[@"antiAfk"] boolValue] : YES;
+    self.bgKeepAlive = dict[@"bgKeepAlive"] ? [dict[@"bgKeepAlive"] boolValue] : YES;
     self.menuHidden = NO;
     self.exited = NO;
 }
@@ -261,7 +267,9 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         @"logo": @(self.showFloatingLogo),
         @"left": @(self.sidebarOnLeft),
         @"logoClick": @(self.floatingLogoClickable),
-        @"clipMode": @(self.executeFromClipboardMode)
+        @"clipMode": @(self.executeFromClipboardMode),
+        @"antiAfk": @(self.antiAfk),
+        @"bgKeepAlive": @(self.bgKeepAlive)
     } forKey:@"aetheric-menu-settings"];
 }
 
@@ -1145,6 +1153,10 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     self.logoSwitch = [self addSettingRowTo:stack title:@"Floating button" sub:@"Show button when menu is hidden" initial:self.showFloatingLogo tag:4];
     self.logoClickSwitch = [self addSettingRowTo:stack title:@"Clickable button" sub:@"Off = drag only, On = tap to open" initial:self.floatingLogoClickable tag:5];
 
+    [stack addArrangedSubview:[self makeSectionHeader:@"PROTECTION"]];
+    self.antiAfkSwitch = [self addSettingRowTo:stack title:@"Anti-AFK" sub:@"Prevent 20-minute idle kick" initial:self.antiAfk tag:6];
+    self.bgKeepAliveSwitch = [self addSettingRowTo:stack title:@"Background keepalive" sub:@"Stay connected when switching apps" initial:self.bgKeepAlive tag:7];
+
     return page;
 }
 
@@ -1817,6 +1829,8 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     else if (sender.tag == 3) self.swipeEnabled = sender.isOn;
     else if (sender.tag == 4) self.showFloatingLogo = sender.isOn;
     else if (sender.tag == 5) self.floatingLogoClickable = sender.isOn;
+    else if (sender.tag == 6) self.antiAfk = sender.isOn;
+    else if (sender.tag == 7) self.bgKeepAlive = sender.isOn;
     [self saveSettings];
     [self renderStateAnimated:YES];
 }

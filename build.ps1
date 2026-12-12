@@ -84,6 +84,7 @@ if (-not (Test-Path $luauLib)) {
   -framework QuartzCore `
   -framework Security `
   -framework UniformTypeIdentifiers `
+  -framework AVFoundation `
   -x objective-c++ `
   "$root\src\Tweak.mm" `
   "$root\src\crash\CrashReporter.mm" `
