@@ -3132,9 +3132,9 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     pill.layer.cornerRadius = 6;
     pill.clipsToBounds = YES;
     pill.translatesAutoresizingMaskIntoConstraints = NO;
-    [pill.heightAnchor constraintEqualToConstant:18].active = YES;
+    [pill.heightAnchor constraintEqualToConstant:16].active = YES;
 
-    UIImageView *iv = [[UIImageView alloc] initWithImage:[self sfSymbol:sfName size:10]];
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[self sfSymbol:sfName size:9]];
     iv.tintColor = fg;
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3142,7 +3142,7 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     UILabel *l = [[UILabel alloc] init];
     l.text = text;
     l.textColor = fg;
-    l.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+    l.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
     l.translatesAutoresizingMaskIntoConstraints = NO;
 
     [pill addSubview:iv];
@@ -3162,7 +3162,7 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
 - (UIView *)buildHubCard:(NSDictionary *)it index:(NSInteger)idx {
     UIView *card = [self makeCardWithRadius:14 bg:ovrCardBg()];
     card.clipsToBounds = YES;
-    [card.heightAnchor constraintGreaterThanOrEqualToConstant:112].active = YES;
+    [card.heightAnchor constraintGreaterThanOrEqualToConstant:92].active = YES;
 
     NSString *gimg = it[@"gameImg"];
     if ([gimg isKindOfClass:[NSString class]] && gimg.length > 0) {
@@ -3170,6 +3170,10 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
         bgImg.contentMode = UIViewContentModeScaleAspectFill;
         bgImg.alpha = 0.55;
         bgImg.translatesAutoresizingMaskIntoConstraints = NO;
+        [bgImg setContentCompressionResistancePriority:1 forAxis:UILayoutConstraintAxisVertical];
+        [bgImg setContentCompressionResistancePriority:1 forAxis:UILayoutConstraintAxisHorizontal];
+        [bgImg setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisVertical];
+        [bgImg setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];
         [card addSubview:bgImg];
         UIView *scrim = [[UIView alloc] init];
         scrim.backgroundColor = [UIColor colorWithWhite:0.02 alpha:0.45];
@@ -3193,9 +3197,9 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     icWrap.layer.cornerRadius = 8;
     icWrap.clipsToBounds = YES;
     icWrap.translatesAutoresizingMaskIntoConstraints = NO;
-    [icWrap.widthAnchor constraintEqualToConstant:30].active = YES;
-    [icWrap.heightAnchor constraintEqualToConstant:30].active = YES;
-    UIImageView *icImg = [[UIImageView alloc] initWithImage:[self sfSymbol:([it[@"universal"] boolValue] ? @"globe" : @"gamecontroller") size:14]];
+    [icWrap.widthAnchor constraintEqualToConstant:26].active = YES;
+    [icWrap.heightAnchor constraintEqualToConstant:26].active = YES;
+    UIImageView *icImg = [[UIImageView alloc] initWithImage:[self sfSymbol:([it[@"universal"] boolValue] ? @"globe" : @"gamecontroller") size:12]];
     icImg.tintColor = ovrDimColor();
     icImg.contentMode = UIViewContentModeScaleAspectFill;
     icImg.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3213,17 +3217,17 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = it[@"name"] ?: @"Untitled";
     titleLbl.textColor = ovrWhiteColor();
-    titleLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    titleLbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     titleLbl.numberOfLines = 1;
 
     UILabel *gameLbl = [[UILabel alloc] init];
     gameLbl.text = it[@"game"] ?: @"";
     gameLbl.textColor = ovrGrayColor();
-    gameLbl.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+    gameLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
 
     UIStackView *headText = [[UIStackView alloc] initWithArrangedSubviews:@[titleLbl, gameLbl]];
     headText.axis = UILayoutConstraintAxisVertical;
-    headText.spacing = 2;
+    headText.spacing = 1;
 
     UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[icWrap, headText]];
     topRow.spacing = 8;
@@ -3254,25 +3258,25 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
 
     NSString *ago = ovrTimeAgo(it[@"date"]);
     NSString *viewsStr = ovrFormatViews([it[@"views"] integerValue]);
-    UIImageView *eyeIv = [[UIImageView alloc] initWithImage:[self sfSymbol:@"eye" size:10]];
+    UIImageView *eyeIv = [[UIImageView alloc] initWithImage:[self sfSymbol:@"eye" size:9]];
     eyeIv.tintColor = ovrDimColor();
     eyeIv.contentMode = UIViewContentModeScaleAspectFit;
-    [eyeIv.widthAnchor constraintEqualToConstant:12].active = YES;
+    [eyeIv.widthAnchor constraintEqualToConstant:11].active = YES;
     UILabel *viewsLbl = [[UILabel alloc] init];
     viewsLbl.text = viewsStr;
     viewsLbl.textColor = ovrDimColor();
-    viewsLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    viewsLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
 
     NSMutableArray *metaItems = [NSMutableArray arrayWithObjects:eyeIv, viewsLbl, nil];
     if (ago.length > 0) {
-        UIImageView *clkIv = [[UIImageView alloc] initWithImage:[self sfSymbol:@"clock" size:10]];
+        UIImageView *clkIv = [[UIImageView alloc] initWithImage:[self sfSymbol:@"clock" size:9]];
         clkIv.tintColor = ovrDimColor();
         clkIv.contentMode = UIViewContentModeScaleAspectFit;
-        [clkIv.widthAnchor constraintEqualToConstant:12].active = YES;
+        [clkIv.widthAnchor constraintEqualToConstant:11].active = YES;
         UILabel *agoLbl = [[UILabel alloc] init];
         agoLbl.text = ago;
         agoLbl.textColor = ovrDimColor();
-        agoLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+        agoLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
         [metaItems addObject:clkIv];
         [metaItems addObject:agoLbl];
     }
@@ -3290,21 +3294,21 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     runBtn.tag = idx;
     runBtn.backgroundColor = [UIColor whiteColor];
     runBtn.tintColor = [UIColor blackColor];
-    runBtn.layer.cornerRadius = 10;
-    [runBtn setImage:[self sfSymbol:@"play.fill" size:11] forState:UIControlStateNormal];
+    runBtn.layer.cornerRadius = 8;
+    [runBtn setImage:[self sfSymbol:@"play.fill" size:10] forState:UIControlStateNormal];
     [runBtn setTitle:@" Execute" forState:UIControlStateNormal];
     [runBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
-    runBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    runBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     [runBtn addTarget:self action:@selector(runHubScript:) forControlEvents:UIControlEventTouchUpInside];
     [self attachPressAnimation:runBtn];
 
     BOOL have = [self isScriptSaved:it[@"id"]];
-    UIButton *saveBtn = [self makeIconBtn:(have ? @"checkmark" : @"bookmark") color:(have ? ovrGrayColor() : [UIColor whiteColor]) bg:ovrTileBg() size:30];
+    UIButton *saveBtn = [self makeIconBtn:(have ? @"checkmark" : @"bookmark") color:(have ? ovrGrayColor() : [UIColor whiteColor]) bg:ovrTileBg() size:26];
     saveBtn.tag = idx;
     saveBtn.enabled = !have;
     [saveBtn addTarget:self action:@selector(saveHubScript:) forControlEvents:UIControlEventTouchUpInside];
 
-    UIButton *viewBtn = [self makeIconBtn:@"chevron.left.forwardslash.chevron.right" color:ovrGrayColor() bg:ovrTileBg() size:30];
+    UIButton *viewBtn = [self makeIconBtn:@"chevron.left.forwardslash.chevron.right" color:ovrGrayColor() bg:ovrTileBg() size:26];
     viewBtn.tag = idx;
     [viewBtn addTarget:self action:@selector(openHubViewer:) forControlEvents:UIControlEventTouchUpInside];
 
@@ -3314,21 +3318,25 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     actions.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:actions];
 
+    NSLayoutConstraint *actionsTight = [actions.topAnchor constraintEqualToAnchor:metaRow.bottomAnchor constant:4];
+    actionsTight.priority = 900;
+
     [NSLayoutConstraint activateConstraints:@[
-        [topRow.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
-        [topRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
-        [topRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-10],
-        [badgeRow.topAnchor constraintEqualToAnchor:topRow.bottomAnchor constant:6],
-        [badgeRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
-        [badgeRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-10],
-        [metaRow.topAnchor constraintEqualToAnchor:badgeRow.bottomAnchor constant:4],
-        [metaRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
-        [metaRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-10],
-        [actions.topAnchor constraintGreaterThanOrEqualToAnchor:metaRow.bottomAnchor constant:6],
-        [actions.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:10],
-        [actions.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-10],
-        [actions.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
-        [runBtn.heightAnchor constraintEqualToConstant:30]
+        [topRow.topAnchor constraintEqualToAnchor:card.topAnchor constant:8],
+        [topRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
+        [topRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+        [badgeRow.topAnchor constraintEqualToAnchor:topRow.bottomAnchor constant:4],
+        [badgeRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
+        [badgeRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+        [metaRow.topAnchor constraintEqualToAnchor:badgeRow.bottomAnchor constant:3],
+        [metaRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
+        [metaRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+        [actions.topAnchor constraintGreaterThanOrEqualToAnchor:metaRow.bottomAnchor constant:4],
+        actionsTight,
+        [actions.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
+        [actions.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+        [actions.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8],
+        [runBtn.heightAnchor constraintEqualToConstant:26]
     ]];
     return card;
 }
