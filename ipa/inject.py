@@ -22,14 +22,59 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
         with open(plist_path, "rb") as f:
             info = plistlib.load(f)
 
+        old_bundle_id = info.get("CFBundleIdentifier", "")
+        new_bundle_id = "com.troojin.aetheric"
+
+        info["CFBundleDisplayName"] = "Aetheric"
+        info["CFBundleName"] = "Aetheric"
+        info["CFBundleIdentifier"] = new_bundle_id
+
         bg_modes = info.get("UIBackgroundModes")
         if not isinstance(bg_modes, list):
             bg_modes = []
         if "audio" not in bg_modes:
             bg_modes.append("audio")
             info["UIBackgroundModes"] = bg_modes
-            with open(plist_path, "wb") as f:
-                plistlib.dump(info, f)
+
+        with open(plist_path, "wb") as f:
+            plistlib.dump(info, f)
+
+        for entry in os.listdir(app_dir):
+            if entry.endswith(".lproj"):
+                strings_path = os.path.join(app_dir, entry, "InfoPlist.strings")
+                if os.path.isfile(strings_path):
+                    try:
+                        with open(strings_path, "rb") as f:
+                            sdata = plistlib.load(f)
+                        if isinstance(sdata, dict):
+                            sdata["CFBundleDisplayName"] = "Aetheric"
+                            sdata["CFBundleName"] = "Aetheric"
+                            with open(strings_path, "wb") as f:
+                                plistlib.dump(sdata, f)
+                            continue
+                    except Exception:
+                        pass
+                    with open(strings_path, "wb") as f:
+                        plistlib.dump(
+                            {"CFBundleDisplayName": "Aetheric", "CFBundleName": "Aetheric"},
+                            f,
+                        )
+
+        plugins_dir = os.path.join(app_dir, "PlugIns")
+        if old_bundle_id and os.path.isdir(plugins_dir):
+            for entry in os.listdir(plugins_dir):
+                ext_plist = os.path.join(plugins_dir, entry, "Info.plist")
+                if os.path.isfile(ext_plist):
+                    try:
+                        with open(ext_plist, "rb") as f:
+                            ext_info = plistlib.load(f)
+                        ext_id = ext_info.get("CFBundleIdentifier", "")
+                        if ext_id.startswith(old_bundle_id + "."):
+                            ext_info["CFBundleIdentifier"] = new_bundle_id + ext_id[len(old_bundle_id):]
+                            with open(ext_plist, "wb") as f:
+                                plistlib.dump(ext_info, f)
+                    except Exception:
+                        pass
 
         exe_name = info["CFBundleExecutable"]
         exe_path = os.path.join(app_dir, exe_name)
@@ -72,7 +117,7 @@ if __name__ == "__main__":
     out_ipa = (
         os.path.abspath(sys.argv[2])
         if len(sys.argv) >= 3
-        else os.path.splitext(in_ipa)[0] + "-Aetheric.ipa"
+        else os.path.join(os.path.dirname(in_ipa), "Roblox-Aetheric.ipa")
     )
     dylib = os.path.join(script_dir, "ModMenu.dylib")
     substrate = os.path.join(script_dir, "toolchain", "CydiaSubstrate.framework")

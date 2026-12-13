@@ -1,5 +1,3 @@
-comments gotta go ngl 
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -55,6 +53,41 @@ body {
   width: 100vw;
   overflow: hidden;
 }
+
+html.native-webview,
+body.native-webview {
+  background: transparent;
+}
+
+.login-sub { font-size: 12.5px; color: var(--gray); text-align: center; margin-top: -6px; }
+.discord-btn {
+  width: 100%; height: 42px; border-radius: 12px;
+  background: #5865F2; color: #fff; font-size: 14px; font-weight: 600;
+  border: 1px solid rgba(255,255,255,0.18);
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+}
+.discord-btn:hover { background: #4752C4; }
+.code-row {
+  width: 100%; display: flex; align-items: center; gap: 6px;
+  background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 4px 4px 4px 12px;
+}
+.code-row input {
+  flex: 1; min-width: 0; background: transparent; border: none; color: var(--white);
+  font-family: var(--font-mono); font-size: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  user-select: text; -webkit-user-select: text;
+}
+.code-row input::placeholder { color: var(--dim); font-family: var(--font-sans); font-weight: 400; letter-spacing: normal; text-transform: none; }
+.paste-btn {
+  height: 30px; padding: 0 10px; border-radius: 8px;
+  background: rgba(255,255,255,0.08); color: var(--white); font-size: 12px; font-weight: 500;
+}
+.paste-btn:hover { background: rgba(255,255,255,0.14); }
+.submit-btn {
+  width: 100%; height: 40px; border-radius: 12px;
+  background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600;
+}
+.submit-btn:hover { opacity: 0.9; }
+.hidden { display: none !important; }
 
 button, input, textarea {
   font-family: inherit;
@@ -784,6 +817,32 @@ button:disabled {
 }
 
 /* ───────── Floating logo + toast ───────── */
+.floating-logo img { width: 28px; height: 28px; object-fit: contain; pointer-events: none; }
+.edge-box {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 84px;
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-hover);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  z-index: 35;
+  touch-action: none;
+  transition: transform 0.25s var(--ease), opacity 0.25s ease;
+}
+.edge-box.left { left: 0; border-left: none; border-radius: 0 14px 14px 0; }
+.edge-box.right { right: 0; border-right: none; border-radius: 14px 0 0 14px; }
+.edge-box img { width: 16px; height: 16px; object-fit: contain; pointer-events: none; }
+.edge-box .grip { width: 3px; height: 22px; border-radius: 999px; background: rgba(255,255,255,0.45); pointer-events: none; }
+.edge-box.hidden { opacity: 0; pointer-events: none; }
 .floating-logo {
   position: fixed;
   width: 48px;
@@ -903,6 +962,32 @@ button { touch-action: manipulation; }
 .modal-card { border-radius: 16px; padding: 16px; }
 .modal-btns { height: 40px; }
 .toast { border-radius: 10px; }
+.floating-logo img { width: 28px; height: 28px; object-fit: contain; pointer-events: none; }
+.edge-box {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 84px;
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-hover);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  z-index: 35;
+  touch-action: none;
+  transition: transform 0.25s var(--ease), opacity 0.25s ease;
+}
+.edge-box.left { left: 0; border-left: none; border-radius: 0 14px 14px 0; }
+.edge-box.right { right: 0; border-right: none; border-radius: 14px 0 0 14px; }
+.edge-box img { width: 16px; height: 16px; object-fit: contain; pointer-events: none; }
+.edge-box .grip { width: 3px; height: 22px; border-radius: 999px; background: rgba(255,255,255,0.45); pointer-events: none; }
+.edge-box.hidden { opacity: 0; pointer-events: none; }
 .floating-logo { border-radius: 12px; }
 .filter-clear { display: inline-flex; align-items: center; gap: 4px; }
 
@@ -1051,7 +1136,10 @@ button { touch-action: manipulation; }
 <canvas id="stars" aria-hidden="true"></canvas>
 <div id="backdrop" class="backdrop"></div>
 
-<div id="loader" class="loader-overlay"><div class="loader-card"><img class="sf" src="https://aethericed.xyz/images/starfield.webp" alt="" onerror="this.remove()"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div></div>
+<div id="loader" class="loader-overlay">
+  <div id="loaderLoading" class="loader-card"><img class="sf" src="https://cdn.troojin.com/aetheric/images/starfield.webp" alt="" onerror="this.remove()"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div>
+  <div id="loaderLogin" class="loader-card hidden"><img class="sf" src="https://cdn.troojin.com/aetheric/images/starfield.webp" alt="" onerror="this.remove()"><div class="loader-title">Aetheric</div><div class="login-sub">Copy link, sign in, then paste code</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div class="code-row"><input id="loginCodeInput" type="text" placeholder="Enter code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="loginPasteBtn" class="paste-btn" type="button">Paste</button></div><button id="loginSubmitBtn" class="submit-btn" type="button">Submit Code</button></div>
+</div>
 
 <div id="app" class="app-container" style="opacity:0">
   <div id="mainArea" class="main-area">
@@ -1114,8 +1202,10 @@ button { touch-action: manipulation; }
       <div class="set-row"><div><div class="set-title">Syntax highlighting</div><div class="set-sub">Color Lua code in the editor</div></div><label class="switch"><input id="sw-hl" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Show stars</div><div class="set-sub">Starry background behind the app</div></div><label class="switch"><input id="sw-stars" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="sec-header">BEHAVIOR</div>
-      <div class="set-row"><div><div class="set-title">Swipe gestures</div><div class="set-sub">Swipe to hide or open the sidebar</div></div><label class="switch"><input id="sw-swipe" type="checkbox" checked><span class="slider"></span></label></div>
-      <div class="set-row"><div><div class="set-title">Floating button</div><div class="set-sub">Show button when menu is hidden</div></div><label class="switch"><input id="sw-logo" type="checkbox" checked><span class="slider"></span></label></div>
+      <div class="set-row"><div><div class="set-title">Swipe &amp; pull gestures</div><div class="set-sub">Drag menu off to hide, pull edge to open</div></div><label class="switch"><input id="sw-swipe" type="checkbox" checked><span class="slider"></span></label></div>
+      <div class="set-row"><div><div class="set-title">Hidden style</div><div class="set-sub">Show Aetheric icon or side pull box</div></div>
+        <div id="triggerSegment" class="seg-control" style="width:128px"><button class="seg-btn active" data-trig="icon">Icon</button><button class="seg-btn" data-trig="box">Box</button></div></div>
+      <div class="set-row"><div><div class="set-title">Show hidden trigger</div><div class="set-sub">Display icon or box when menu is hidden</div></div><label class="switch"><input id="sw-logo" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Clickable button</div><div class="set-sub">Off = drag only, On = tap to open</div></div><label class="switch"><input id="sw-logoClick" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="sec-header">PROTECTION</div>
       <div class="set-row"><div><div class="set-title">Anti-AFK</div><div class="set-sub">Prevent 20-minute idle kick</div></div><label class="switch"><input id="sw-antiAfk" type="checkbox" checked><span class="slider"></span></label></div>
@@ -1155,7 +1245,8 @@ button { touch-action: manipulation; }
   </div></div>
 </div>
 
-<button id="floatingLogo" class="floating-logo hidden" title="Open Aetheric"><i data-ic="term"></i></button>
+<button id="floatingLogo" class="floating-logo hidden" title="Open Aetheric"><img src="https://cdn.troojin.com/aetheric/icon.png" alt="Aetheric"></button>
+<button id="edgeBox" class="edge-box right hidden" title="Pull to open Aetheric"><span class="grip"></span><img src="https://cdn.troojin.com/aetheric/icon.png" alt="Aetheric"></button>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -1257,7 +1348,7 @@ button { touch-action: manipulation; }
     : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${IC[n]}</svg>`;
   document.querySelectorAll("i[data-ic]").forEach(e => { e.style.display = "contents"; e.innerHTML = svg(e.dataset.ic); });
 
-  const defaults = { stars: true, compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, clipMode: false, antiAfk: true, bgKeepAlive: true };
+  const defaults = { stars: true, compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", clipMode: false, antiAfk: true, bgKeepAlive: true };
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   const settings = Object.assign({}, defaults, load("aetheric-menu-settings", {}));
@@ -1365,9 +1456,26 @@ button { touch-action: manipulation; }
     if (atBottom || state.page !== 3) v.scrollTop = v.scrollHeight;
   }
 
+  const nativeBridge = window.webkit?.messageHandlers?.aetheric || null;
+  if (nativeBridge) {
+    document.documentElement.classList.add("native-webview");
+    document.body.classList.add("native-webview");
+  }
+  const postNative = (payload) => { try { nativeBridge?.postMessage(payload); } catch {} };
+  const clipWaiters = new Map();
+  let clipSeq = 1;
+  window.__aethericResolveClip = (id, text) => {
+    const resolve = clipWaiters.get(id);
+    if (resolve) { clipWaiters.delete(id); resolve(text || ""); }
+  };
+
   function executeSource(src) {
     const code = (src || "").trim();
     if (!code) return toast("Script is empty");
+    if (nativeBridge) {
+      postNative({ type: "execute", source: src });
+      return;
+    }
     appendLog(`System: Queued script (${code.length} chars)`);
     appendLog("Successfully executed script");
     toast("Executed script");
@@ -1394,10 +1502,18 @@ button { touch-action: manipulation; }
     const push = !state.hidden && !state.exited && w > 620;
     main.style.left = push && settings.left ? sw + "px" : "0px";
     main.style.right = push && !settings.left ? sw + "px" : "0px";
-    const showLogo = state.exited || (state.hidden && (settings.logo || !settings.swipe));
+    const showTrigger = state.exited || (state.hidden && (settings.logo || !settings.swipe));
+    const useBox = settings.trigger === "box";
+    const eb = $("edgeBox");
+    eb.classList.toggle("left", !!settings.left);
+    eb.classList.toggle("right", !settings.left);
     $("app").classList.toggle("exited", state.exited);
     $("backdrop").classList.toggle("hidden", state.exited);
-    $("floatingLogo").classList.toggle("hidden", !showLogo);
+    $("floatingLogo").classList.toggle("hidden", !showTrigger || useBox);
+    eb.classList.toggle("hidden", !showTrigger || !useBox);
+    const activeEl = useBox ? eb : $("floatingLogo");
+    const flRect = activeEl.getBoundingClientRect();
+    postNative({ type: "logoRect", x: flRect.left, y: flRect.top, w: flRect.width, h: flRect.height, hidden: !!(state.hidden || state.exited), showLogo: showTrigger });
   }
 
   /* ═════════ Game data: ScriptBlox → Roblox ═════════
@@ -1919,10 +2035,23 @@ button { touch-action: manipulation; }
   });
 
   async function readClip() {
+    if (nativeBridge) {
+      return new Promise(resolve => {
+        const id = clipSeq++;
+        clipWaiters.set(id, resolve);
+        postNative({ type: "readClip", id });
+        setTimeout(() => { if (clipWaiters.has(id)) { clipWaiters.delete(id); resolve(""); } }, 1500);
+      });
+    }
     try { return await navigator.clipboard.readText(); } catch { toast("Clipboard unavailable"); return ""; }
   }
   async function copyText(t, msg) {
-    try { await navigator.clipboard.writeText(t); toast(msg); } catch { toast("Copy failed"); }
+    if (nativeBridge) {
+      postNative({ type: "copyText", text: String(t || "") });
+      if (msg) toast(msg);
+      return;
+    }
+    try { await navigator.clipboard.writeText(t); if (msg) toast(msg); } catch { toast("Copy failed"); }
   }
 
   $("execRunBtn").onclick = () => executeSource(ci.value);
@@ -1982,6 +2111,7 @@ button { touch-action: manipulation; }
       settings[k] = el.checked; saveSettings(); layout(); syncEditor();
       if (k === "stars" && window.setStarsVisible) window.setStarsVisible(el.checked);
       if (typeof window.onSettingChange === "function") window.onSettingChange(k, el.checked);
+      postNative({ type: "setting", key: k, value: el.checked });
     };
   });
   document.querySelectorAll("#sideSegment .seg-btn").forEach(b => {
@@ -1992,11 +2122,25 @@ button { touch-action: manipulation; }
       layout();
     };
   });
+  document.querySelectorAll("#triggerSegment .seg-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.trig === (settings.trigger || "icon"));
+    b.onclick = () => {
+      settings.trigger = b.dataset.trig; saveSettings();
+      document.querySelectorAll("#triggerSegment .seg-btn").forEach(x => x.classList.toggle("active", x === b));
+      layout();
+    };
+  });
 
   /* ───── Floating button (drag + tap) ───── */
   const fl = $("floatingLogo");
   const pos = load("aetheric-logo-pos", { x: 16, y: 120 });
-  const place = () => { fl.style.left = Math.min(Math.max(0, pos.x), innerWidth - 48) + "px"; fl.style.top = Math.min(Math.max(0, pos.y), innerHeight - 48) + "px"; };
+  const place = () => {
+    fl.style.left = Math.min(Math.max(0, pos.x), innerWidth - 48) + "px";
+    fl.style.top = Math.min(Math.max(0, pos.y), innerHeight - 48) + "px";
+    const activeEl = settings.trigger === "box" ? $("edgeBox") : $("floatingLogo");
+    const r = activeEl.getBoundingClientRect();
+    postNative({ type: "logoRect", x: r.left, y: r.top, w: r.width, h: r.height, hidden: !!(state.hidden || state.exited), showLogo: !!(state.exited || (state.hidden && (settings.logo || !settings.swipe))) });
+  };
   let drag = null;
   fl.addEventListener("pointerdown", e => { drag = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y, moved: false }; fl.setPointerCapture(e.pointerId); });
   fl.addEventListener("pointermove", e => {
@@ -2012,17 +2156,39 @@ button { touch-action: manipulation; }
     drag = null;
   });
 
-  /* ───── Swipe to hide / show sidebar ───── */
+  const eb = $("edgeBox");
+  let ebDrag = null;
+  eb.addEventListener("pointerdown", e => { ebDrag = { sx: e.clientX, sy: e.clientY, moved: false }; eb.setPointerCapture(e.pointerId); });
+  eb.addEventListener("pointermove", e => {
+    if (!ebDrag) return;
+    const dx = e.clientX - ebDrag.sx;
+    const openDir = settings.left ? 1 : -1;
+    if (Math.abs(dx) > 6 || Math.abs(e.clientY - ebDrag.sy) > 6) ebDrag.moved = true;
+    if (settings.swipe && Math.sign(dx) === openDir && Math.abs(dx) > 22) {
+      ebDrag = null;
+      state.exited = false; state.hidden = false; layout();
+    }
+  });
+  eb.addEventListener("pointerup", () => {
+    if (!ebDrag) return;
+    if (!ebDrag.moved && settings.logoClick) { state.exited = false; state.hidden = false; layout(); }
+    ebDrag = null;
+  });
+
+  /* ───── Swipe / drag to hide & pull to open ───── */
   let t0 = null;
   document.addEventListener("touchstart", e => { t0 = e.target.closest(".editor-box,.modal-overlay,.chips-row,.exec-toolbar") ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
   document.addEventListener("touchend", e => {
-    if (!t0 || !settings.swipe || state.exited) return;
+    if (!t0 || !settings.swipe) return;
     const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
     t0 = null;
-    if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
     const hideDir = settings.left ? -1 : 1;
-    if (!state.hidden && Math.sign(dx) === hideDir) state.hidden = true;
-    else if (state.hidden && Math.sign(dx) === -hideDir) state.hidden = false;
+    if (!state.hidden && !state.exited && Math.sign(dx) === hideDir) {
+      state.exited = true; state.hidden = true;
+    } else if ((state.hidden || state.exited) && Math.sign(dx) === -hideDir) {
+      state.exited = false; state.hidden = false;
+    }
     layout();
   }, { passive: true });
   addEventListener("resize", () => { layout(); place(); });
@@ -2051,10 +2217,87 @@ button { touch-action: manipulation; }
   if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", () => { fit(); scrollTo(0, 0); }); }
   addEventListener("resize", fit); fit();
 
-  /* ───── Boot ───── */
-  rebuildChips(); rebuildHome(); rebuildHub(); syncEditor(); place(); layout();
+  const origLayout = layout;
+  const syncVisibility = () => {
+    const activeEl = settings.trigger === "box" ? $("edgeBox") : $("floatingLogo");
+    const r = activeEl.getBoundingClientRect();
+    postNative({ type: "logoRect", x: r.left, y: r.top, w: r.width, h: r.height, hidden: !!(state.hidden || state.exited), showLogo: !!(state.exited || (state.hidden && (settings.logo || !settings.swipe))) });
+  };
+  const origSelect = selectPage;
+  $("backBtn").onclick = () => { state.exited = true; origLayout(); syncVisibility(); };
+
+  /* ───── Boot & Auth ───── */
+  rebuildChips(); rebuildHome(); rebuildHub(); syncEditor(); place(); origLayout();
   appendLog("Welcome to Aetheric"); appendLog("System: Connected and ready");
-  setTimeout(() => { $("loader").classList.add("hidden"); $("app").style.opacity = "1"; }, 900);
+
+  const revealApp = () => {
+    $("loader").classList.add("hidden");
+    $("app").style.opacity = "1";
+    syncVisibility();
+  };
+  const showLoginCard = () => {
+    $("loaderLoading").classList.add("hidden");
+    $("loaderLogin").classList.remove("hidden");
+  };
+
+  $("discordCopyBtn").onclick = () => {
+    const devId = encodeURIComponent(window.__AETHERIC_DEVICE_ID__ || "unknown");
+    const url = `https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=code`;
+    copyText(url, "Login link copied — open in browser");
+    $("discordCopyBtn").textContent = "Copied Link ✓";
+    setTimeout(() => { $("discordCopyBtn").textContent = "Continue with Discord"; }, 1800);
+  };
+  $("loginPasteBtn").onclick = async () => {
+    const text = (await readClip()).trim().toUpperCase();
+    if (!text) return toast("Clipboard is empty");
+    $("loginCodeInput").value = text;
+  };
+  $("loginSubmitBtn").onclick = async () => {
+    const code = $("loginCodeInput").value.trim().toUpperCase();
+    if (!code) return toast("Enter the code from browser");
+    $("loginSubmitBtn").disabled = true;
+    $("loginSubmitBtn").textContent = "Checking...";
+    try {
+      const res = await fetch("https://api.aethericed.xyz/auth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        toast(data.error || "Invalid or expired code");
+        return;
+      }
+      localStorage.setItem("aetheric-auth-token", data.token);
+      if (data.username) appendLog(`Signed in as ${data.username}`);
+      revealApp();
+    } catch {
+      toast("Network error");
+    } finally {
+      $("loginSubmitBtn").disabled = false;
+      $("loginSubmitBtn").textContent = "Submit Code";
+    }
+  };
+
+  (async () => {
+    const saved = localStorage.getItem("aetheric-auth-token");
+    if (!saved) {
+      if (nativeBridge) showLoginCard();
+      else setTimeout(revealApp, 900);
+      return;
+    }
+    try {
+      const res = await fetch("https://api.aethericed.xyz/auth/me", {
+        headers: { Authorization: `Bearer ${saved}` }
+      });
+      if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem("aetheric-auth-token");
+        showLoginCard();
+        return;
+      }
+    } catch {}
+    setTimeout(revealApp, 500);
+  })();
 
   window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog };
 })();

@@ -91,6 +91,7 @@ static uint64_t gNextConnId = 1;
 
 static std::unordered_map<const void *, std::string> gScriptBytecodeCache;
 static std::unordered_set<const void *> gLoadedModulesSet;
+static std::unordered_set<void *> gInvalidatedInstances;
 static std::vector<RenderStepBinding> gRenderStepBindings;
 static std::vector<int> gPaintSignals;
 
@@ -522,6 +523,89 @@ static int l_compareinstances(lua_State *L) {
     void **b = extractInstanceShared(L, 2);
     gEnvLua.pushboolean(L, (a && b && a[0] && a[0] == b[0]) ? 1 : 0);
     return 1;
+}
+
+static bool findInstanceCacheEntry(lua_State *L, void *instPtr, bool removeEntry, int replaceWithIdx) {
+    if (!L || !instPtr || !gEnvLua.next || !gEnvLua.rawget || !gEnvLua.rawset ||
+        !gEnvLua.pushlightuserdata || !gEnvLua.pushnil || !gEnvLua.settop || !gEnvLua.gettop || !gEnvLua.type) {
+        return false;
+    }
+    int savedTop = gEnvLua.gettop(L);
+    gEnvLua.pushnil(L);
+    while (gEnvLua.next(L, AETHERIC_LUA_REGISTRYINDEX) != 0) {
+        int valIdx = gEnvLua.gettop(L);
+        if (gEnvLua.type(L, valIdx) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.pushlightuserdata(L, instPtr, 0);
+            gEnvLua.rawget(L, valIdx);
+            bool hit = false;
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+                void **cachedSp = extractInstanceShared(L, -1);
+                if (cachedSp && cachedSp[0]) {
+                    hit = true;
+                }
+            }
+            gEnvLua.settop(L, valIdx);
+            if (hit) {
+                if (removeEntry) {
+                    gEnvLua.pushlightuserdata(L, instPtr, 0);
+                    gEnvLua.pushnil(L);
+                    gEnvLua.rawset(L, valIdx);
+                } else if (replaceWithIdx > 0) {
+                    gEnvLua.pushlightuserdata(L, instPtr, 0);
+                    gEnvLua.pushvalue(L, replaceWithIdx);
+                    gEnvLua.rawset(L, valIdx);
+                }
+                gEnvLua.settop(L, savedTop);
+                return true;
+            }
+        }
+        gEnvLua.settop(L, valIdx - 1);
+    }
+    gEnvLua.settop(L, savedTop);
+    return false;
+}
+
+static int l_cache_invalidate(lua_State *L) {
+    void **instSp = extractInstanceShared(L, 1);
+    if (!instSp || !instSp[0]) {
+        return envRaiseError(L, "expected Instance");
+    }
+    findInstanceCacheEntry(L, instSp[0], true, 0);
+    os_unfair_lock_lock(&gRobloxLock);
+    gInvalidatedInstances.insert(instSp[0]);
+    os_unfair_lock_unlock(&gRobloxLock);
+    return 0;
+}
+
+static int l_cache_iscached(lua_State *L) {
+    void **instSp = extractInstanceShared(L, 1);
+    if (!instSp || !instSp[0]) {
+        return envRaiseError(L, "expected Instance");
+    }
+    bool invalidated = false;
+    os_unfair_lock_lock(&gRobloxLock);
+    invalidated = (gInvalidatedInstances.find(instSp[0]) != gInvalidatedInstances.end());
+    os_unfair_lock_unlock(&gRobloxLock);
+    if (invalidated) {
+        gEnvLua.pushboolean(L, 0);
+        return 1;
+    }
+    (void)findInstanceCacheEntry(L, instSp[0], false, 0);
+    gEnvLua.pushboolean(L, 1);
+    return 1;
+}
+
+static int l_cache_replace(lua_State *L) {
+    void **a = extractInstanceShared(L, 1);
+    void **b = extractInstanceShared(L, 2);
+    if (!a || !a[0] || !b || !b[0]) {
+        return envRaiseError(L, "expected two Instances");
+    }
+    findInstanceCacheEntry(L, a[0], false, 2);
+    os_unfair_lock_lock(&gRobloxLock);
+    gInvalidatedInstances.erase(a[0]);
+    os_unfair_lock_unlock(&gRobloxLock);
+    return 0;
 }
 
 static int l_getcallbackvalue(lua_State *L) {
@@ -2690,6 +2774,12 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "getpcd", l_return_empty_str);
     envRegisterFunction(L, envIdx, "isnetworkowner", l_return_false);
 
+    envEnsureSubtable(L, envIdx, "cache");
+    int cacheTbl = gEnvLua.gettop(L);
+    envRegisterFunction(L, cacheTbl, "invalidate", l_cache_invalidate);
+    envRegisterFunction(L, cacheTbl, "iscached", l_cache_iscached);
+    envRegisterFunction(L, cacheTbl, "replace", l_cache_replace);
+
     gEnvLua.settop(L, envIdx);
 }
 
@@ -2969,21 +3059,16 @@ void envResetRobloxAndDrawingState(void) {
     sOrigNewIndexRef = 0;
     sOrigIndexRef = 0;
     sOrigNamecallRef = 0;
-    sOrigIndexC = nullptr;
-    sOrigNewIndexC = nullptr;
-    sOrigNamecallC = nullptr;
-    sOrigConnectC = nullptr;
-    sOrigOnceC = nullptr;
-    sOrigBindC = nullptr;
-    sOrigUnbindC = nullptr;
-    sOrigRequireC = nullptr;
     sOrigConnectRef = 0;
     sOrigOnceRef = 0;
+    sOrigSigNamecallRef = 0;
     sOrigBindRef = 0;
     sOrigUnbindRef = 0;
     sGameInstancePtr = nullptr;
     sRuntimeInstanceTag = 0;
+    sRuntimeSignalTag = 0;
     os_unfair_lock_lock(&gRobloxLock);
+    sRequireSavedIdentities.clear();
     gCallbackMap.clear();
     for (TrackedConnection *tc : gConnections) {
         delete tc;
@@ -2992,6 +3077,7 @@ void envResetRobloxAndDrawingState(void) {
     gConnById.clear();
     gScriptBytecodeCache.clear();
     gLoadedModulesSet.clear();
+    gInvalidatedInstances.clear();
     gRenderStepBindings.clear();
     gPaintSignals.clear();
     for (auto &kv : gDrawings) {

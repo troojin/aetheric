@@ -439,11 +439,12 @@ static int l_isnewcclosure(lua_State *L) {
     return 1;
 }
 
-static int l_clonefunction(lua_State *L) {
-    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TFUNCTION) {
+static int cloneFunctionAtIndex(lua_State *L, int idx) {
+    int absIdx = (idx < 0 && idx > -10000) ? (gEnvLua.gettop(L) + idx + 1) : idx;
+    if (gEnvLua.type(L, absIdx) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "expected function");
     }
-    auto *srcTv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
+    auto *srcTv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, absIdx));
     uint8_t *srcCl = srcTv ? reinterpret_cast<uint8_t *>(srcTv->value) : nullptr;
     const auto *off = gEnvLua.offsets;
     if (srcCl && *reinterpret_cast<uint8_t *>(srcCl + off->closureIsC)) {
@@ -482,12 +483,16 @@ static int l_clonefunction(lua_State *L) {
         }
         return 1;
     }
-    gEnvLua.clonefunction(L, 1);
+    gEnvLua.clonefunction(L, absIdx);
     auto *dstTv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
     if (dstTv && dstTv->tt == AETHERIC_LUA_TFUNCTION && envIsExecutorClosurePtr(srcCl)) {
         envMarkExecutorClosure(reinterpret_cast<void *>(dstTv->value));
     }
     return 1;
+}
+
+static int l_clonefunction(lua_State *L) {
+    return cloneFunctionAtIndex(L, 1);
 }
 
 static int l_newcclosure(lua_State *L) {
@@ -599,8 +604,7 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
 
     if (!restoringViaOld) {
         SavedClosureSnapshot snap;
-        gEnvLua.pushvalue(L, targetIdx);
-        l_clonefunction(L);
+        cloneFunctionAtIndex(L, targetIdx);
         snap.origRef = gEnvLua.ref(L, -1);
         gEnvLua.settop(L, -2);
         snap.origIsC = *reinterpret_cast<uint8_t *>(tCl + off->closureIsC);
@@ -623,8 +627,7 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
         os_unfair_lock_unlock(&gEnvStateLock);
         returnOldRef = snap.origRef;
     } else {
-        gEnvLua.pushvalue(L, targetIdx);
-        l_clonefunction(L);
+        cloneFunctionAtIndex(L, targetIdx);
         returnOldRef = gEnvLua.ref(L, -1);
         gEnvLua.settop(L, -2);
         int oldHookRef = 0;

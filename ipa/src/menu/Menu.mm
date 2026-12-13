@@ -11,6 +11,31 @@ static BOOL _sessionActive = NO;
 static BOOL _autoexecRan = NO;
 static NSUInteger _attachGen = 0;
 static NSUInteger _endGen = 0;
+static NSTimer *_healthTimer = nil;
+
++ (void)stopSessionMonitor {
+    if (_healthTimer) {
+        [_healthTimer invalidate];
+        _healthTimer = nil;
+    }
+}
+
++ (void)startSessionMonitor {
+    if (_healthTimer) {
+        return;
+    }
+    _healthTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        if (!_sessionActive) {
+            [self stopSessionMonitor];
+            return;
+        }
+        NSInteger health = [[AethericScriptBridge shared] checkSessionHealth];
+        if (health == 2) {
+            [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
+        }
+    }];
+}
 
 + (void)runAutoexecIfNeeded {
     if (!_sessionActive || _autoexecRan) {
@@ -42,6 +67,7 @@ static NSUInteger _endGen = 0;
     AethericScriptBridge *bridge = [AethericScriptBridge shared];
     if ([bridge attach]) {
         [ModMenuManager appendLog:@"Connected to Roblox VM"];
+        [self startSessionMonitor];
         [self runAutoexecIfNeeded];
         return;
     }
@@ -102,6 +128,8 @@ static NSUInteger _endGen = 0;
         _attachGen++;
         NSUInteger gen = _attachGen;
         [ModMenuManager appendLog:@"System: Joined game session"];
+        [self trackStatEvent:@"game_join" eventId:[[NSUUID UUID] UUIDString]];
+        [self startSessionMonitor];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self attemptAttachWithRetries:60 generation:gen];
         });
@@ -109,12 +137,37 @@ static NSUInteger _endGen = 0;
 }
 
 + (void)finishSessionEnded {
+    [self stopSessionMonitor];
     _sessionActive = NO;
     _autoexecRan = NO;
     _attachGen++;
     [[AethericScriptBridge shared] detach];
     [ModMenuManager appendLog:@"System: Left game session"];
     [ModMenuManager unloadMenu];
+}
+
++ (void)trackStatEvent:(NSString *)eventType eventId:(NSString *)eventId {
+    if (eventType.length == 0 || eventId.length == 0) {
+        return;
+    }
+    NSURL *url = [NSURL URLWithString:@"https://api.aethericed.xyz/stats/event"];
+    if (!url) {
+        return;
+    }
+    NSDictionary *payload = @{
+        @"event_id": eventId,
+        @"event_type": eventType,
+    };
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) {
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 10.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req] resume];
 }
 
 + (void)scheduleSessionEndCheck:(NSInteger)remaining generation:(NSUInteger)gen {

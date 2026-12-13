@@ -16,6 +16,7 @@
 #import "runtime/env/API.h"
 #import "runtime/bridge/LuaAPI.h"
 #import "runtime/bridge/ScriptBridge.h"
+#import "menu/Menu.h"
 #import "ui/MenuView.h"
 #import "crash/CrashReporter.h"
 #import "runtime/network/Networking.h"
@@ -1309,14 +1310,11 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
     return rewritten;
 }
 
-static void executeOneOnVMThread(lua_State *baseState, NSString *source) {
-    [AethericCrashReporter setLastExec:source];
-    NSString *fetchErr = nil;
-    NSString *resolvedSource = preprocessHttpLoadstrings(source, &fetchErr);
-    if (!resolvedSource) {
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
+static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource) {
+    if (!resolvedSource || resolvedSource.length == 0) {
         return;
     }
+    [AethericCrashReporter setLastExec:resolvedSource];
     NSData *utf8Data = [resolvedSource dataUsingEncoding:NSUTF8StringEncoding];
     if (!utf8Data || utf8Data.length == 0) {
         return;
@@ -1381,6 +1379,7 @@ static void executeOneOnVMThread(lua_State *baseState, NSString *source) {
     [AethericCrashReporter setBreadcrumb:"execute:done"];
     gAPI.luaSetTop(baseState, savedTop);
     [ModMenuManager appendLog:@"Script executed successfully"];
+    [AethericMenu trackStatEvent:@"script_executed" eventId:[[NSUUID UUID] UUIDString]];
 }
 
 static uint64_t hook_whsj_step(void *job, const void *stats) {
@@ -1446,13 +1445,13 @@ static void detachLocked(bool clearQueue) {
     gScriptContext = nullptr;
     gGlobalState = nullptr;
     gAttached = false;
+    if (gRegisteredEnvState != nullptr) {
+        AethericResetEnvAPI();
+        gRegisteredEnvState = nullptr;
+    }
     if (clearQueue) {
         if (gExecQueue) {
             [gExecQueue removeAllObjects];
-        }
-        if (gRegisteredEnvState != nullptr) {
-            AethericResetEnvAPI();
-            gRegisteredEnvState = nullptr;
         }
     }
 }
@@ -1594,6 +1593,30 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
     return isInGameSessionInternal() ? YES : NO;
 }
 
+- (NSInteger)checkSessionHealth {
+    ScopedUnfairLock lock(&gBridgeLock);
+    if (!resolveRobloxLib()) {
+        return 0;
+    }
+    void *job = findWaitingHybridScriptsJob();
+    if (!job) {
+        if (gHookedJob || gAttached) {
+            detachLocked(false);
+        }
+        return 0;
+    }
+    if (gAttached && gHookedJob == job) {
+        void *sc = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(job) + gAPI.off->whsjScriptContext);
+        if (isPlausiblePtr(reinterpret_cast<uintptr_t>(sc))) {
+            lua_State *L = decodeGlobalState(sc);
+            if (L && L == gGlobalState) {
+                return 1;
+            }
+        }
+    }
+    return attachLocked() ? 2 : 0;
+}
+
 - (BOOL)executeSource:(NSString *)source error:(NSString * _Nullable * _Nullable)errorOut {
     if (!source || source.length == 0) {
         if (errorOut) {
@@ -1602,29 +1625,47 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
         return NO;
     }
 
-    bool needsRetry = false;
+    bool ready = false;
     {
         ScopedUnfairLock lock(&gBridgeLock);
-        if (!attachLocked()) {
-            if (!isInGameSessionInternal()) {
-                if (errorOut) {
-                    *errorOut = @"Luau VM not ready yet — join a game session first";
-                }
-                return NO;
-            }
-            [queueLocked() addObject:[source copy]];
-            if (!gPendingRetryScheduled) {
-                gPendingRetryScheduled = true;
-                needsRetry = true;
-            }
-        } else {
-            [queueLocked() addObject:[source copy]];
+        ready = attachLocked() || isInGameSessionInternal();
+    }
+    if (!ready) {
+        if (errorOut) {
+            *errorOut = @"Luau VM not ready yet — join a game session first";
         }
+        return NO;
     }
 
-    if (needsRetry) {
-        schedulePendingAttachRetry(40);
-    }
+    NSString *sourceCopy = [source copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *fetchErr = nil;
+        NSString *resolved = preprocessHttpLoadstrings(sourceCopy, &fetchErr);
+        if (!resolved) {
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
+            return;
+        }
+        bool needsRetry = false;
+        {
+            ScopedUnfairLock lock(&gBridgeLock);
+            if (!attachLocked()) {
+                if (!isInGameSessionInternal()) {
+                    [ModMenuManager appendLog:@"Error: Luau VM not ready yet — join a game session first"];
+                    return;
+                }
+                [queueLocked() addObject:resolved];
+                if (!gPendingRetryScheduled) {
+                    gPendingRetryScheduled = true;
+                    needsRetry = true;
+                }
+            } else {
+                [queueLocked() addObject:resolved];
+            }
+        }
+        if (needsRetry) {
+            schedulePendingAttachRetry(40);
+        }
+    });
     return YES;
 }
 

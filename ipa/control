@@ -1,5 +1,5 @@
-Package: com.local.modmenu
-Name: ModMenu
+Package: com.troojin.aetheric
+Name: Aetheric
 Version: 1.0.0
 Architecture: iphoneos-arm64
 Description: UIKit overlay mod menu template

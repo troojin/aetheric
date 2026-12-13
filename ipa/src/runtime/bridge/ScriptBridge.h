@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)detach;
 - (BOOL)isAttached;
 - (BOOL)isInGameSession;
+- (NSInteger)checkSessionHealth;
 - (BOOL)executeSource:(NSString *)source error:(NSString * _Nullable * _Nullable)errorOut;
 - (nullable NSString *)lastAttachDiagnostic;
 

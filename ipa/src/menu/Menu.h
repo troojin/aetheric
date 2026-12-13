@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)configure;
 + (void)onSessionStarted;
 + (void)onSessionEnded;
++ (void)trackStatEvent:(NSString *)eventType eventId:(NSString *)eventId;
 
 @end
 
