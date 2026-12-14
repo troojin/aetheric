@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#040404">
+<title>{name}</title><link rel="stylesheet" href="style.css">
+</head><body>
+<a href="https://discord.gg/Aetheric" target="_blank" rel="noopener noreferrer" class="ae-discord">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+  Join the Discord
+</a>
+<section class="ae-hero">
+  <div class="ae-hero-bg" aria-hidden="true">
+    <img src="https://cdn.troojin.com/aetheric/images/milky-way.webp" alt="" class="galaxy-drift">
+    <div class="ae-hero-scrim"></div>
+  </div>
+  <div class="ae-hero-inner">
+    <div class="ae-brand-row hero-enter">{logo}</div>
+    <h1 class="ae-page-title hero-enter-delay-1">Install Aetheric</h1>
+    <p class="ae-hero-sub hero-enter-delay-2">Sign and install Aetheric directly on iOS using WireGuard and your Apple Account.</p>
+  </div>
+</section>
+<main class="installer-window">
+  <header class="titlebar">
+    <span class="window-title">{name}</span>
+    <button id="logout" class="icon-button" type="button" aria-label="Sign out" title="Sign out" hidden><span class="logout-icon" aria-hidden="true"></span></button>
+  </header>
+  <p id="header-account" class="header-account" hidden>Signed in as <span id="signed-in"></span></p>
+  <audio id="keep-awake" preload="none" playsinline loop src="keep-awake.wav"></audio>
+  <div id="installer-steps" class="window-content">
+    <nav id="step-indicator" aria-label="Setup progress" hidden>
+      <ol>
+        <li data-stage="device-step" aria-label="Pair device">Pair</li>
+        <li data-stage="developer-step" aria-label="Developer Mode">Dev Mode</li>
+        <li data-stage="apple-step" aria-label="Apple Account">Apple ID</li>
+        <li data-stage="ipa-step">Install</li>
+      </ol>
+    </nav>
+    <div id="installer-tabs" class="installer-tabs" role="tablist" aria-label="App actions" hidden>
+      <button id="sign-tab" type="button" role="tab" aria-controls="sign-panel" aria-selected="true">Sign IPA</button>
+      <button id="install-tab" type="button" role="tab" aria-controls="install-panel" aria-selected="false" tabindex="-1">Aetheric</button>
+    </div>
+    <div id="sign-panel" role="tabpanel" aria-labelledby="sign-tab">
+      <section id="vpn-step" class="step-panel" aria-labelledby="vpn-title">
+        <h1 id="vpn-title" tabindex="-1">Connect WireGuard</h1>
+        <ol id="vpn-instructions" hidden>
+          <li>Install <strong>WireGuard</strong> from the App Store.</li>
+          <li>In WireGuard, choose <strong>Add a tunnel → Create from file or archive</strong>.</li>
+          <li>Select <strong>{wireguard_profile}</strong> inside <strong>On My iPhone → a-Shell mini</strong>.</li>
+          <li>Turn the tunnel on, then switch back to Safari.</li>
+        </ol>
+        <a id="vpn-download" class="button secondary" href="https://apps.apple.com/us/app/wireguard/id1441195209" target="_blank" rel="noopener noreferrer" hidden>Get WireGuard</a>
+        <p id="vpn-developer-help" class="note" hidden>If WireGuard is already active, make sure Developer Mode is enabled in Settings → Privacy &amp; Security.</p>
+        <p class="vpn-waiting" role="status"><span aria-hidden="true"></span><span id="vpn-status">Waiting for WireGuard</span></p>
+      </section>
+      <section id="local-network-step" class="step-panel" aria-labelledby="local-network-title" hidden>
+        <h1 id="local-network-title" tabindex="-1">Allow Local Network</h1>
+        <p id="local-network-permission-help" class="step-description" hidden>Go to Settings → Privacy &amp; Security → Local Network and allow a-Shell mini.</p>
+        <p id="local-network-discovery-help" class="step-description" hidden>Go to Settings → Privacy &amp; Security → Local Network and enable a-Shell mini.</p>
+        <p class="vpn-waiting" role="status"><span aria-hidden="true"></span><span id="local-network-status">Checking Local Network permission</span></p>
+      </section>
+      <section id="device-step" class="step-panel" aria-labelledby="pair-title" hidden>
+        <h1 id="pair-title" tabindex="-1">Pair your device</h1>
+        <p id="pair-help" class="step-description">Tap Pair device below, then open Settings → Privacy &amp; Security → Developer Mode → Pair with this installer and return here.</p>
+        <form id="device-form">
+          <button id="link-device" type="submit">Pair device</button>
+          <progress id="link-progress" hidden aria-label="Device pairing progress"></progress>
+          <p id="pair-code" aria-label="Pairing code" aria-live="polite" hidden></p>
+          <p id="device-status" role="status" aria-live="polite"></p>
+          <p id="pair-network-help" class="note" hidden>If pairing doesn&apos;t appear, verify Wi-Fi is on and a-Shell mini has Local Network access.</p>
+        </form>
+      </section>
+      <section id="developer-step" class="step-panel" aria-labelledby="developer-title" hidden>
+        <h1 id="developer-title" tabindex="-1">Enable Developer Mode</h1>
+        <p id="developer-mode-help" class="step-description">Open Settings → Privacy &amp; Security → Developer Mode, toggle it on, and restart if iOS asks.</p>
+        <p id="remote-pairing-help" class="step-description" hidden>Pairing is saved. If iOS doesn&apos;t respond, toggle the WireGuard tunnel off and back on.</p>
+        <p id="pairing-recovery-help" class="note" hidden>If Developer Mode isn&apos;t listed yet, pair your device again first.</p>
+        <button id="pairing-recovery" class="secondary" type="button" hidden>Pair device again</button>
+        <p id="developer-local-network-help" class="note" hidden>Still stuck? Check Settings → Privacy &amp; Security → Local Network for a-Shell mini.</p>
+        <p class="vpn-waiting" role="status"><span aria-hidden="true"></span><span id="developer-status">Waiting for Developer Mode</span></p>
+        <div id="remote-pairing-diagnostics" hidden>
+          <button id="remote-pairing-copy" class="secondary" type="button">Copy diagnostics</button>
+          <p id="remote-pairing-copy-help" class="note" hidden>Touch and hold the text below to copy it.</p>
+          <textarea id="remote-pairing-diagnostics-text" aria-label="Browser diagnostics" rows="6" readonly hidden></textarea>
+        </div>
+      </section>
+      <section id="apple-step" class="step-panel" aria-labelledby="apple-title" hidden>
+        <h1 id="apple-title" tabindex="-1">Sign in with Apple ID</h1>
+        <p class="step-description">Sent directly to Apple to sign Aetheric for your device. Nothing is stored. <button id="new-account-open" class="inline-link" type="button">Create a separate Apple Account</button>.</p>
+        <form id="account-form" hidden>
+          <label for="email">Apple Account email</label>
+          <input id="email" type="email" maxlength="254" autocomplete="username" required autocapitalize="off">
+          <label for="password">Password</label>
+          <input id="password" type="password" maxlength="1024" autocomplete="current-password" required>
+          <button id="login" type="submit">Continue</button>
+        </form>
+        <form id="code-form" hidden>
+          <label for="code">Verification code</label>
+          <input id="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required>
+          <button id="verify" type="submit">Verify</button>
+        </form>
+        <div id="native-code-options" hidden>
+          <button id="native-resend" class="secondary" type="button" aria-expanded="false" aria-controls="native-resend-options">Send code again</button>
+          <div id="native-resend-options" hidden>
+            <button id="native-use-devices" class="secondary" type="button">Send to my Apple devices</button>
+            <label for="native-code-number" id="native-code-number-label">Text a code to</label>
+            <select id="native-code-number"></select>
+            <button id="native-send-sms" class="secondary" type="button">Send by text message</button>
+          </div>
+        </div>
+        <button id="open-saved-apps" class="secondary" type="button" hidden>View saved apps</button>
+      </section>
+      <section id="ipa-step" class="step-panel" aria-labelledby="ipa-title" hidden>
+        <h1 id="ipa-title" tabindex="-1">Sign custom IPA</h1>
+        <p class="step-description">Pick an unencrypted .ipa file to sign and install onto this device.</p>
+        <form id="sign-form" hidden>
+          <label for="ipa">IPA file</label>
+          <input id="ipa" type="file" accept=".ipa" required>
+          <button id="sign" type="submit" disabled>Sign and install</button>
+        </form>
+        <progress id="progress" max="100" hidden aria-label="IPA upload progress"></progress>
+        <progress id="signing-progress" hidden aria-label="IPA signing progress"></progress>
+      </section>
+      <p id="status" role="status" aria-live="polite"></p>
+    </div>
+    <section id="install-panel" role="tabpanel" aria-labelledby="install-tab" hidden>
+      <section id="release-banner" aria-labelledby="release-title" hidden>
+        <div>
+          <h1 id="release-title" tabindex="-1">Latest Aetheric</h1>
+          <p id="release-version" class="note"></p>
+          <p id="release-filename" class="note"></p>
+          <p id="release-status" class="note" role="status">Checking for latest build…</p>
+        </div>
+        <div id="release-controls">
+          <div id="release-actions"></div>
+          <button id="release-install" type="button" hidden>Install Aetheric</button>
+          <button id="release-retry" class="secondary" type="button" hidden>Try again</button>
+        </div>
+      </section>
+      <progress id="library-progress" max="100" hidden aria-label="Installation progress"></progress>
+      <div id="install-notice">
+        <p id="library-feedback" role="status" aria-live="polite"></p>
+        <section id="install-trust" aria-labelledby="install-trust-title" hidden>
+          <h2 id="install-trust-title">Trust the certificate</h2>
+          <ol>
+            <li>Open <strong>Settings → General → VPN &amp; Device Management</strong>.</li>
+            <li>Select your Apple Account under <strong>Developer App</strong> and tap <strong>Trust</strong>.</li>
+            <li>If prompted, choose <strong>Allow &amp; Restart</strong>.</li>
+          </ol>
+        </section>
+      </div>
+      <button id="repair-pair" class="secondary" type="button" hidden>Pair device again</button>
+      <button id="sign-new-app" type="button">Sign custom IPA</button>
+      <h2 id="release-history" hidden>Installed</h2>
+      <p id="library-status" class="note" role="status">Loading saved apps…</p>
+      <button id="library-retry" class="secondary" type="button" hidden>Reload saved apps</button>
+      <ul id="library-apps" class="library-apps" aria-label="Saved apps"></ul>
+      <dialog id="library-delete-dialog" aria-labelledby="library-delete-title" aria-describedby="library-delete-description">
+        <h2 id="library-delete-title">Delete saved app?</h2>
+        <p id="library-delete-description"></p>
+        <form method="dialog">
+          <button id="library-delete-cancel" class="secondary" value="cancel" autofocus>Cancel</button>
+          <button id="library-delete-confirm" class="danger" value="delete">Delete</button>
+        </form>
+      </dialog>
+    </section>
+    <p id="connection-status" class="note" role="status" hidden></p>
+    <dialog id="new-account-dialog" aria-labelledby="new-account-title">
+      <h2 id="new-account-title">Create a new Apple Account</h2>
+      <ol class="new-account-steps">
+        <li>Open iCloud.com in Safari.
+          <a id="new-account-safari" class="button" href="x-safari-https://www.icloud.com/">Open iCloud.com in Safari</a>
+          <p class="note">If Safari doesn&apos;t open, open it manually and go to icloud.com.</p>
+        </li>
+        <li>Tap <strong>Sign In</strong>, then <strong>Create Your Apple Account</strong>.</li>
+        <li>Finish creating the account, then return here to sign in.</li>
+      </ol>
+      <form method="dialog">
+        <button class="secondary" autofocus>Done</button>
+      </form>
+    </dialog>
+    <dialog id="recovery-dialog" aria-labelledby="recovery-title" aria-describedby="recovery-message recovery-instructions">
+      <h2 id="recovery-title">Setup error</h2>
+      <p id="recovery-message" aria-live="polite"></p>
+      <p id="recovery-instructions">If this keeps happening, close a-Shell mini and run the command again.</p>
+      <p id="diagnostics-copy-help" class="note" hidden>Touch and hold the text below to copy it.</p>
+      <textarea id="diagnostics-text" aria-label="Browser diagnostics" rows="6" readonly hidden></textarea>
+      <form method="dialog">
+        <button id="recovery-sign-out" type="button" hidden>Sign out</button>
+        <button id="copy-diagnostics" type="button">Copy diagnostics</button>
+        <button id="auth-retry" class="secondary" type="button" hidden>Retry sign-in</button>
+        <button id="recovery-dismiss" class="secondary" type="submit" autofocus>Dismiss</button>
+      </form>
+    </dialog>
+    <noscript><p>Enable JavaScript to use the installer.</p></noscript>
+  </div>
+  <script src="app.js" defer></script>
+</main></body></html>

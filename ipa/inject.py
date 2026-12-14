@@ -23,7 +23,7 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
             info = plistlib.load(f)
 
         old_bundle_id = info.get("CFBundleIdentifier", "")
-        new_bundle_id = "com.troojin.aetheric"
+        new_bundle_id = "com.troojin.aetheric.ios"
 
         info["CFBundleDisplayName"] = "Aetheric"
         info["CFBundleName"] = "Aetheric"

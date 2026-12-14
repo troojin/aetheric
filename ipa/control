@@ -1,4 +1,4 @@
-Package: com.troojin.aetheric
+Package: com.troojin.aetheric.ios
 Name: Aetheric
 Version: 1.0.0
 Architecture: iphoneos-arm64

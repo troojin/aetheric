@@ -1,10 +1,171 @@
+import glob
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
 import lief
+
+
+def _decode_u8_len(buf, pos):
+    v = buf[pos]
+    if v & 0x80:
+        return ((v & 0x7F) << 8) | buf[pos + 1], pos + 2
+    return v, pos + 1
+
+
+def _encode_u8_len(val):
+    if val >= 0x80:
+        return bytes([0x80 | ((val >> 8) & 0x7F), val & 0xFF])
+    return bytes([val])
+
+
+def _decode_u16_len(buf, pos):
+    v = struct.unpack_from("<H", buf, pos)[0]
+    if v & 0x8000:
+        lo = struct.unpack_from("<H", buf, pos + 2)[0]
+        return ((v & 0x7FFF) << 16) | lo, pos + 4
+    return v, pos + 2
+
+
+def _encode_u16_len(val):
+    if val >= 0x8000:
+        return struct.pack("<HH", 0x8000 | ((val >> 16) & 0x7FFF), val & 0xFFFF)
+    return struct.pack("<H", val)
+
+
+def patch_axml_package(data, old_pkg, new_pkg):
+    res_type, res_hdr_size, _ = struct.unpack_from("<HHI", data, 0)
+    if res_type != 0x0003 or res_hdr_size != 8:
+        raise RuntimeError("Invalid AndroidManifest.xml AXML header")
+
+    sp_type, sp_hdr_size, sp_chunk_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from("<HHIIIIII", data, 8)
+    if sp_type != 0x0001:
+        raise RuntimeError("Invalid AXML string pool chunk")
+
+    is_utf8 = bool(flags & 0x100)
+    offsets_pos = 8 + sp_hdr_size
+    str_offsets = list(struct.unpack_from(f"<{str_count}I", data, offsets_pos))
+    style_offsets_bytes = data[offsets_pos + 4 * str_count : offsets_pos + 4 * str_count + 4 * style_count]
+
+    strings_base = 8 + strings_start
+    strings = []
+    for off in str_offsets:
+        p = strings_base + off
+        if is_utf8:
+            _, p = _decode_u8_len(data, p)
+            byte_len, p = _decode_u8_len(data, p)
+            strings.append(data[p : p + byte_len].decode("utf-8", errors="replace"))
+        else:
+            char_len, p = _decode_u16_len(data, p)
+            strings.append(data[p : p + char_len * 2].decode("utf-16-le", errors="replace"))
+
+    exact_or_suffixes = {
+        old_pkg,
+        old_pkg + ".permission.CONFIGURATION",
+        old_pkg + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        old_pkg + ".androidx-startup",
+        old_pkg + ".ShellConfigurationProvider",
+        old_pkg + ".fileprovider",
+        old_pkg + ".persona.provider",
+        old_pkg + ".firebaseinitprovider",
+        old_pkg + ".gmasdk.isolate.init",
+        old_pkg + ".personasdk.isolate.init",
+    }
+
+    patched = []
+    for s in strings:
+        if s in exact_or_suffixes:
+            patched.append(new_pkg + s[len(old_pkg):])
+        else:
+            patched.append(s)
+
+    new_str_offsets = []
+    new_str_blob = bytearray()
+    for s in patched:
+        new_str_offsets.append(len(new_str_blob))
+        if is_utf8:
+            raw = s.encode("utf-8")
+            new_str_blob.extend(_encode_u8_len(len(s)))
+            new_str_blob.extend(_encode_u8_len(len(raw)))
+            new_str_blob.extend(raw)
+            new_str_blob.append(0)
+        else:
+            raw = s.encode("utf-16-le")
+            new_str_blob.extend(_encode_u16_len(len(raw) // 2))
+            new_str_blob.extend(raw)
+            new_str_blob.extend(b"\x00\x00")
+
+    while len(new_str_blob) % 4 != 0:
+        new_str_blob.append(0)
+
+    styles_blob = data[8 + styles_start : 8 + sp_chunk_size] if style_count > 0 and styles_start > 0 else b""
+    new_strings_start = sp_hdr_size + 4 * str_count + 4 * style_count
+    new_styles_start = (new_strings_start + len(new_str_blob)) if style_count > 0 and styles_start > 0 else 0
+    new_sp_chunk_size = new_strings_start + len(new_str_blob) + len(styles_blob)
+
+    rest = data[8 + sp_chunk_size:]
+    new_total_size = 8 + new_sp_chunk_size + len(rest)
+
+    out = bytearray()
+    out.extend(struct.pack("<HHI", res_type, res_hdr_size, new_total_size))
+    out.extend(struct.pack("<HHIIIIII", sp_type, sp_hdr_size, new_sp_chunk_size, str_count, style_count, flags, new_strings_start, new_styles_start))
+    out.extend(struct.pack(f"<{str_count}I", *new_str_offsets))
+    out.extend(style_offsets_bytes)
+    out.extend(new_str_blob)
+    out.extend(styles_blob)
+    out.extend(rest)
+    return bytes(out)
+
+
+def find_sdk_tool(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    sdk_root = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or os.path.join(local_app, "Android", "Sdk")
+    if sdk_root and os.path.isdir(sdk_root):
+        candidates = sorted(glob.glob(os.path.join(sdk_root, "build-tools", "*", f"{name}*")), reverse=True)
+        for c in candidates:
+            if os.path.isfile(c) and c.lower().endswith((".exe", ".bat", "")):
+                return c
+    return None
+
+
+def find_keytool():
+    found = shutil.which("keytool")
+    if found:
+        return found
+    candidates = [
+        r"C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe",
+        r"C:\Program Files\Android\Android Studio\jre\bin\keytool.exe",
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def ensure_keystore(keystore_path):
+    if os.path.isfile(keystore_path):
+        return True
+    keytool = find_keytool()
+    if not keytool:
+        return False
+    subprocess.run([
+        keytool, "-genkeypair", "-v",
+        "-keystore", keystore_path,
+        "-storepass", "android",
+        "-alias", "androiddebugkey",
+        "-keypass", "android",
+        "-keyalg", "RSA",
+        "-keysize", "2048",
+        "-validity", "10000",
+        "-dname", "CN=Android Debug,O=Android,C=US",
+    ], check=True)
+    return os.path.isfile(keystore_path)
 
 
 def inject_apk(apk_path, so_path, output_path):
@@ -25,9 +186,17 @@ def inject_apk(apk_path, so_path, output_path):
         elf = lief.ELF.parse(roblox_so)
         if elf is None:
             raise RuntimeError("Failed to parse libroblox.so")
-        if "libaetheric.so" not in [lib.name for lib in elf.libraries]:
+        if "libaetheric.so" not in elf.libraries:
             elf.add_library("libaetheric.so")
         elf.write(roblox_so)
+
+        manifest_path = os.path.join(tmp, "AndroidManifest.xml")
+        if os.path.isfile(manifest_path):
+            with open(manifest_path, "rb") as mf:
+                manifest_bytes = mf.read()
+            patched_manifest = patch_axml_package(manifest_bytes, "com.roblox.client", "com.troojin.aetheric.apk")
+            with open(manifest_path, "wb") as mf:
+                mf.write(patched_manifest)
 
         unaligned = output_path + ".unaligned.apk"
         with zipfile.ZipFile(unaligned, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -35,16 +204,18 @@ def inject_apk(apk_path, so_path, output_path):
                 for file in files:
                     full_path = os.path.join(root_dir, file)
                     rel_path = os.path.relpath(full_path, tmp).replace("\\", "/")
+                    if rel_path.startswith("META-INF/") and rel_path.upper().endswith((".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")):
+                        continue
                     compress = zipfile.ZIP_STORED if rel_path.endswith((".so", ".arsc")) else zipfile.ZIP_DEFLATED
                     zout.write(full_path, rel_path, compress_type=compress)
 
-        zipalign = shutil.which("zipalign")
-        apksigner = shutil.which("apksigner")
+        zipalign = find_sdk_tool("zipalign")
+        apksigner = find_sdk_tool("apksigner")
         if zipalign and apksigner:
-            subprocess.run([zipalign, "-f", "4", unaligned, output_path], check=True)
+            subprocess.run([zipalign, "-p", "-f", "4", unaligned, output_path], check=True)
             os.remove(unaligned)
             keystore = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug.keystore")
-            if os.path.isfile(keystore):
+            if ensure_keystore(keystore):
                 subprocess.run([
                     apksigner, "sign",
                     "--ks", keystore,

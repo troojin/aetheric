@@ -1,0 +1,4 @@
+C:/Users/pierr/Documents/Dev & Projects/Aetheric/apk/build/arm64-v8a/CMakeFiles/luau_compiler.dir
+C:/Users/pierr/Documents/Dev & Projects/Aetheric/apk/build/arm64-v8a/CMakeFiles/aetheric.dir
+C:/Users/pierr/Documents/Dev & Projects/Aetheric/apk/build/arm64-v8a/CMakeFiles/edit_cache.dir
+C:/Users/pierr/Documents/Dev & Projects/Aetheric/apk/build/arm64-v8a/CMakeFiles/rebuild_cache.dir
