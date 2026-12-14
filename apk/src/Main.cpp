@@ -1,4 +1,5 @@
 #include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -12,9 +13,25 @@
 
 namespace {
 
+using FnGetCreatedJavaVMs = jint (*)(JavaVM **, jsize, jsize *);
+
+void ensureJavaVM() {
+    auto fn = reinterpret_cast<FnGetCreatedJavaVMs>(dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs"));
+    if (!fn) {
+        return;
+    }
+    JavaVM *vm = nullptr;
+    jsize count = 0;
+    if (fn(&vm, 1, &count) == JNI_OK && count > 0 && vm != nullptr) {
+        AethericNetworking::setJavaVM(vm);
+        ModMenuManager::setJavaVM(vm);
+    }
+}
+
 void *initThread(void *arg) {
     (void)arg;
-    sleep(1);
+    sleep(2);
+    ensureJavaVM();
     AethericCrashReporter::install();
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {

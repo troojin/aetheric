@@ -437,7 +437,29 @@ void ModMenuManager::setup() {
     bool didAttach = false;
     JNIEnv *env = attachEnv(didAttach);
     if (!env) return;
-    findCurrentActivity(env);
+    jobject act = findCurrentActivity(env);
+    if (act) {
+        jclass ctxCls = env->FindClass("android/content/Context");
+        jmethodID getFilesDir = env->GetMethodID(ctxCls, "getFilesDir", "()Ljava/io/File;");
+        jobject filesDir = env->CallObjectMethod(act, getFilesDir);
+        if (filesDir && !env->ExceptionCheck()) {
+            jclass fCls = env->GetObjectClass(filesDir);
+            jmethodID getAbs = env->GetMethodID(fCls, "getAbsolutePath", "()Ljava/lang/String;");
+            jstring jPath = static_cast<jstring>(env->CallObjectMethod(filesDir, getAbs));
+            if (jPath && !env->ExceptionCheck()) {
+                const char *p = env->GetStringUTFChars(jPath, nullptr);
+                if (p) {
+                    AethericVirtualFS::shared().setRootPath(std::string(p) + "/Aetheric");
+                    env->ReleaseStringUTFChars(jPath, p);
+                }
+                env->DeleteLocalRef(jPath);
+            }
+            env->DeleteLocalRef(fCls);
+            env->DeleteLocalRef(filesDir);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(ctxCls);
+    }
     detachEnv(didAttach);
 }
 

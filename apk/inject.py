@@ -120,6 +120,31 @@ def patch_axml_package(data, old_pkg, new_pkg):
     return bytes(out)
 
 
+def patch_resources_arsc_package(data, old_pkg, new_pkg):
+    if len(data) < 12:
+        return data
+    tbl_type, tbl_hdr_size, tbl_size = struct.unpack_from("<HHI", data, 0)
+    if tbl_type != 0x0002:
+        return data
+    old_u16 = old_pkg.encode("utf-16-le")
+    new_u16 = new_pkg.encode("utf-16-le")
+    if len(new_u16) >= 256:
+        raise RuntimeError("New package name exceeds 128 UTF-16 chars")
+    out = bytearray(data)
+    pos = tbl_hdr_size
+    while pos + 8 <= len(out):
+        ctype, chdr_size, csize = struct.unpack_from("<HHI", out, pos)
+        if csize < 8 or pos + csize > len(out):
+            break
+        if ctype == 0x0200 and chdr_size >= 284 and pos + 268 <= len(out):
+            name_off = pos + 12
+            raw_name = bytes(out[name_off : name_off + 256])
+            if raw_name.startswith(old_u16 + b"\x00\x00"):
+                out[name_off : name_off + 256] = new_u16.ljust(256, b"\x00")
+        pos += csize
+    return bytes(out)
+
+
 def find_sdk_tool(name):
     found = shutil.which(name)
     if found:
@@ -197,6 +222,14 @@ def inject_apk(apk_path, so_path, output_path):
             patched_manifest = patch_axml_package(manifest_bytes, "com.roblox.client", "com.troojin.aetheric.apk")
             with open(manifest_path, "wb") as mf:
                 mf.write(patched_manifest)
+
+        arsc_path = os.path.join(tmp, "resources.arsc")
+        if os.path.isfile(arsc_path):
+            with open(arsc_path, "rb") as af:
+                arsc_bytes = af.read()
+            patched_arsc = patch_resources_arsc_package(arsc_bytes, "com.roblox.client", "com.troojin.aetheric.apk")
+            with open(arsc_path, "wb") as af:
+                af.write(patched_arsc)
 
         unaligned = output_path + ".unaligned.apk"
         with zipfile.ZipFile(unaligned, "w", zipfile.ZIP_DEFLATED) as zout:

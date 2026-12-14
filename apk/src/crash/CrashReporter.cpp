@@ -121,7 +121,7 @@ void AethericCrashReporter::install() {
     sa.sa_sigaction = signalHandler;
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
     sigemptyset(&sa.sa_mask);
-    int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP};
+    int sigs[] = {SIGABRT, SIGBUS, SIGILL, SIGFPE};
     for (int s : sigs) {
         sigaction(s, &sa, nullptr);
     }
