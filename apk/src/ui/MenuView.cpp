@@ -61,65 +61,89 @@ void detachEnv(bool didAttach) {
     }
 }
 
+bool jniClearIfException(JNIEnv *env) {
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return true;
+    }
+    return false;
+}
+
 jobject findCurrentActivity(JNIEnv *env) {
     if (gActivityRef) return gActivityRef;
     jclass atCls = env->FindClass("android/app/ActivityThread");
-    if (!atCls || env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (!atCls || jniClearIfException(env)) return nullptr;
+    jmethodID curAt = env->GetStaticMethodID(atCls, "currentActivityThread", "()Landroid/app/ActivityThread;");
+    if (!curAt || jniClearIfException(env)) {
+        env->DeleteLocalRef(atCls);
         return nullptr;
     }
-    jmethodID curAt = env->GetStaticMethodID(atCls, "currentActivityThread", "()Landroid/app/ActivityThread;");
     jobject at = env->CallStaticObjectMethod(atCls, curAt);
-    if (!at || env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (!at || jniClearIfException(env)) {
         env->DeleteLocalRef(atCls);
         return nullptr;
     }
     jfieldID mActs = env->GetFieldID(atCls, "mActivities", "Landroid/util/ArrayMap;");
+    if (!mActs || jniClearIfException(env)) {
+        env->DeleteLocalRef(at);
+        env->DeleteLocalRef(atCls);
+        return nullptr;
+    }
     jobject map = env->GetObjectField(at, mActs);
     env->DeleteLocalRef(at);
     env->DeleteLocalRef(atCls);
-    if (!map || env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return nullptr;
-    }
+    if (!map || jniClearIfException(env)) return nullptr;
+
     jclass mapCls = env->FindClass("java/util/Map");
-    jmethodID valuesId = env->GetMethodID(mapCls, "values", "()Ljava/util/Collection;");
-    jobject col = env->CallObjectMethod(map, valuesId);
-    jclass colCls = env->FindClass("java/util/Collection");
-    jmethodID iterId = env->GetMethodID(colCls, "iterator", "()Ljava/util/Iterator;");
-    jobject it = env->CallObjectMethod(col, iterId);
-    jclass itCls = env->FindClass("java/util/Iterator");
-    jmethodID hasNext = env->GetMethodID(itCls, "hasNext", "()Z");
-    jmethodID nextId = env->GetMethodID(itCls, "next", "()Ljava/lang/Object;");
+    jmethodID valuesId = (mapCls && !jniClearIfException(env)) ? env->GetMethodID(mapCls, "values", "()Ljava/util/Collection;") : nullptr;
+    jobject col = (valuesId && !jniClearIfException(env)) ? env->CallObjectMethod(map, valuesId) : nullptr;
+    jclass colCls = (col && !jniClearIfException(env)) ? env->FindClass("java/util/Collection") : nullptr;
+    jmethodID iterId = (colCls && !jniClearIfException(env)) ? env->GetMethodID(colCls, "iterator", "()Ljava/util/Iterator;") : nullptr;
+    jobject it = (iterId && !jniClearIfException(env)) ? env->CallObjectMethod(col, iterId) : nullptr;
+    jclass itCls = (it && !jniClearIfException(env)) ? env->FindClass("java/util/Iterator") : nullptr;
+    jmethodID hasNext = (itCls && !jniClearIfException(env)) ? env->GetMethodID(itCls, "hasNext", "()Z") : nullptr;
+    jmethodID nextId = (hasNext && !jniClearIfException(env)) ? env->GetMethodID(itCls, "next", "()Ljava/lang/Object;") : nullptr;
+
     jobject found = nullptr;
-    while (env->CallBooleanMethod(it, hasNext)) {
-        jobject rec = env->CallObjectMethod(it, nextId);
-        jclass recCls = env->GetObjectClass(rec);
-        jfieldID pausedId = env->GetFieldID(recCls, "paused", "Z");
-        jfieldID actId = env->GetFieldID(recCls, "activity", "Landroid/app/Activity;");
-        jboolean paused = env->GetBooleanField(rec, pausedId);
-        jobject act = env->GetObjectField(rec, actId);
-        env->DeleteLocalRef(recCls);
-        env->DeleteLocalRef(rec);
-        if (act) {
-            if (!paused) {
-                if (found) env->DeleteLocalRef(found);
-                found = act;
-                break;
+    if (nextId && !jniClearIfException(env)) {
+        while (env->CallBooleanMethod(it, hasNext)) {
+            if (jniClearIfException(env)) break;
+            jobject rec = env->CallObjectMethod(it, nextId);
+            if (!rec || jniClearIfException(env)) break;
+            jclass recCls = env->GetObjectClass(rec);
+            jfieldID pausedId = (recCls && !jniClearIfException(env)) ? env->GetFieldID(recCls, "paused", "Z") : nullptr;
+            jfieldID actId = (pausedId && !jniClearIfException(env)) ? env->GetFieldID(recCls, "activity", "Landroid/app/Activity;") : nullptr;
+            jboolean paused = JNI_TRUE;
+            jobject act = nullptr;
+            if (actId && !jniClearIfException(env)) {
+                paused = env->GetBooleanField(rec, pausedId);
+                act = env->GetObjectField(rec, actId);
+                if (jniClearIfException(env)) {
+                    if (act) env->DeleteLocalRef(act);
+                    act = nullptr;
+                }
             }
-            if (!found) {
-                found = act;
-            } else {
-                env->DeleteLocalRef(act);
+            if (recCls) env->DeleteLocalRef(recCls);
+            env->DeleteLocalRef(rec);
+            if (act) {
+                if (!paused) {
+                    if (found) env->DeleteLocalRef(found);
+                    found = act;
+                    break;
+                }
+                if (!found) {
+                    found = act;
+                } else {
+                    env->DeleteLocalRef(act);
+                }
             }
         }
     }
-    env->DeleteLocalRef(itCls);
-    env->DeleteLocalRef(it);
-    env->DeleteLocalRef(colCls);
-    env->DeleteLocalRef(col);
-    env->DeleteLocalRef(mapCls);
+    if (itCls) env->DeleteLocalRef(itCls);
+    if (it) env->DeleteLocalRef(it);
+    if (colCls) env->DeleteLocalRef(colCls);
+    if (col) env->DeleteLocalRef(col);
+    if (mapCls) env->DeleteLocalRef(mapCls);
     env->DeleteLocalRef(map);
     if (found) {
         gActivityRef = env->NewGlobalRef(found);

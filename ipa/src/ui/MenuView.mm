@@ -1,4 +1,4 @@
-﻿#import "ui/MenuView.h"
+#import "ui/MenuView.h"
 #import "ui/AethericIconData.h"
 #import "ui/StarfieldData.h"
 #import "fs/VirtualFS.h"
@@ -65,6 +65,15 @@ static NSCache<NSString *, UIImage *> *ovrHubImgCache(void) {
 }
 
 static NSMutableArray<NSString *> *ovrLogBuffer(void) {
+    static NSMutableArray<NSString *> *buf = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        buf = [NSMutableArray array];
+    });
+    return buf;
+}
+
+static NSMutableArray<NSString *> *ovrLogFullBuffer(void) {
     static NSMutableArray<NSString *> *buf = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -1805,15 +1814,15 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 
     UIButton *box = [UIButton buttonWithType:UIButtonTypeCustom];
     box.backgroundColor = ovrSidebarBg();
-    box.layer.cornerRadius = 14;
+    box.layer.cornerRadius = 10;
     box.layer.borderWidth = 1.0;
     box.layer.borderColor = ovrBorderHoverColor().CGColor;
     box.hidden = YES;
-    CGFloat bx = self.sidebarOnLeft ? 0 : MAX(0, self.view.bounds.size.width - 28);
-    CGFloat by = MAX(40, (self.view.bounds.size.height - 84) / 2.0);
-    box.frame = CGRectMake(bx, by, 28, 84);
+    CGFloat bx = self.sidebarOnLeft ? 0 : MAX(0, self.view.bounds.size.width - 20);
+    CGFloat by = MAX(40, (self.view.bounds.size.height - 54) / 2.0);
+    box.frame = CGRectMake(bx, by, 20, 54);
 
-    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(12.5, 16, 3, 22)];
+    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(8.5, 11, 3, 14)];
     grip.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.45];
     grip.layer.cornerRadius = 1.5;
     grip.userInteractionEnabled = NO;
@@ -1822,7 +1831,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     if (aethericImg) {
         UIImageView *biv = [[UIImageView alloc] initWithImage:aethericImg];
         biv.contentMode = UIViewContentModeScaleAspectFit;
-        biv.frame = CGRectMake(6, 48, 16, 16);
+        biv.frame = CGRectMake(4, 31, 12, 12);
         biv.userInteractionEnabled = NO;
         [box addSubview:biv];
     }
@@ -2325,20 +2334,22 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         }
     }
 
+    BOOL menuVisible = !self.exited && !self.menuHidden;
     BOOL showTrigger = self.exited || (self.menuHidden && (self.showFloatingLogo || !self.swipeEnabled));
-    self.appContainer.hidden = self.exited;
+    self.appContainer.hidden = !menuVisible;
+    [self.starsView setStarsActive:(self.starsEnabled && menuVisible)];
     self.floatingLogo.hidden = !showTrigger || self.useBoxTrigger;
     self.edgeBox.hidden = !showTrigger || !self.useBoxTrigger;
-    CGFloat bx = self.sidebarOnLeft ? 0 : MAX(0, w - 28);
-    CGFloat by = MAX(40, (self.view.bounds.size.height - 84) / 2.0);
-    self.edgeBox.frame = CGRectMake(bx, by, 28, 84);
+    CGFloat bx = self.sidebarOnLeft ? 0 : MAX(0, w - 20);
+    CGFloat by = MAX(40, (self.view.bounds.size.height - 54) / 2.0);
+    self.edgeBox.frame = CGRectMake(bx, by, 20, 54);
     self.edgeBox.layer.maskedCorners = self.sidebarOnLeft
         ? (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner)
         : (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner);
 
     void (^changes)(void) = ^{
-        self.backdropBlur.alpha = self.exited ? 0.0 : 1.0;
-        self.backdropBlur.userInteractionEnabled = !self.exited;
+        self.backdropBlur.alpha = menuVisible ? 1.0 : 0.0;
+        self.backdropBlur.userInteractionEnabled = menuVisible;
         [self.view layoutIfNeeded];
     };
 
@@ -2574,10 +2585,24 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 
 - (void)copyLogs {
     BOOL isRoblox = self.logsSegment && self.logsSegment.selectedSegmentIndex == 1;
-    NSMutableArray<NSString *> *targetBuf = isRoblox ? ovrRobloxLogBuffer() : ovrLogBuffer();
-    NSArray<NSString *> *lines = nil;
+    NSInteger lvIdx = self.logsLevelSegment ? self.logsLevelSegment.selectedSegmentIndex : 0;
+    NSMutableArray<NSString *> *targetBuf = isRoblox ? ovrRobloxLogBuffer() : ovrLogFullBuffer();
+    NSArray<NSString *> *allLines = nil;
     @synchronized (targetBuf) {
-        lines = [targetBuf copy];
+        allLines = [targetBuf copy];
+    }
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *line in allLines) {
+        if (lvIdx == 0) {
+            [lines addObject:line];
+            continue;
+        }
+        NSString *lower = line.lowercaseString;
+        BOOL isErr = [line containsString:@"Error:"] || [line containsString:@"[Error]"] || [lower containsString:@"failed"] || [lower containsString:@"error"];
+        BOOL isWarn = !isErr && ([line containsString:@"[Warn]"] || [lower containsString:@"warn"]);
+        if (lvIdx == 3 && isErr) [lines addObject:line];
+        else if (lvIdx == 2 && isWarn) [lines addObject:line];
+        else if (lvIdx == 1 && !isErr && !isWarn) [lines addObject:line];
     }
     [UIPasteboard generalPasteboard].string = [lines componentsJoinedByString:@"\n"];
     [self showToast:@"Logs copied"];
@@ -2588,6 +2613,12 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     NSMutableArray<NSString *> *targetBuf = isRoblox ? ovrRobloxLogBuffer() : ovrLogBuffer();
     @synchronized (targetBuf) {
         [targetBuf removeAllObjects];
+    }
+    if (!isRoblox) {
+        NSMutableArray<NSString *> *fullBuf = ovrLogFullBuffer();
+        @synchronized (fullBuf) {
+            [fullBuf removeAllObjects];
+        }
     }
     [self refreshLogsView];
 }
@@ -3449,12 +3480,25 @@ static void (^_onRunHandler)(NSString *) = nil;
 }
 
 + (void)appendLog:(NSString *)message {
+    [self appendLog:message fullDetail:nil];
+}
+
++ (void)appendLog:(NSString *)message fullDetail:(nullable NSString *)fullDetail {
     if (!message.length) return;
-    NSString *line = [NSString stringWithFormat:@"[%@] %@", ovrTimestampString(), message];
+    NSString *ts = ovrTimestampString();
+    NSString *line = [NSString stringWithFormat:@"[%@] %@", ts, message];
+    NSString *fullLine = (fullDetail.length > 0)
+        ? [NSString stringWithFormat:@"[%@] %@ | %@", ts, message, fullDetail]
+        : line;
     NSMutableArray<NSString *> *buf = ovrLogBuffer();
     @synchronized (buf) {
         [buf addObject:line];
         if (buf.count > 400) [buf removeObjectAtIndex:0];
+    }
+    NSMutableArray<NSString *> *fullBuf = ovrLogFullBuffer();
+    @synchronized (fullBuf) {
+        [fullBuf addObject:fullLine];
+        if (fullBuf.count > 400) [fullBuf removeObjectAtIndex:0];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (_menuVC) [_menuVC refreshLogsView];

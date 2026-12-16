@@ -9,6 +9,8 @@
 
 static BOOL _sessionActive = NO;
 static BOOL _autoexecRan = NO;
+static BOOL _hasConnectedThisSession = NO;
+static BOOL _attachInFlight = NO;
 static NSUInteger _attachGen = 0;
 static NSUInteger _endGen = 0;
 static NSTimer *_healthTimer = nil;
@@ -32,7 +34,15 @@ static NSTimer *_healthTimer = nil;
         }
         NSInteger health = [[AethericScriptBridge shared] checkSessionHealth];
         if (health == 2) {
-            [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
+            if (!_hasConnectedThisSession) {
+                _hasConnectedThisSession = YES;
+                _attachInFlight = NO;
+                _attachGen++;
+                [ModMenuManager appendLog:@"Connected to Roblox VM"];
+                [self runAutoexecIfNeeded];
+            } else {
+                [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
+            }
         }
     }];
 }
@@ -66,13 +76,16 @@ static NSTimer *_healthTimer = nil;
     }
     AethericScriptBridge *bridge = [AethericScriptBridge shared];
     if ([bridge attach]) {
+        _attachInFlight = NO;
+        _hasConnectedThisSession = YES;
         [ModMenuManager appendLog:@"Connected to Roblox VM"];
         [self startSessionMonitor];
         [self runAutoexecIfNeeded];
         return;
     }
     if (remaining <= 0) {
-        [ModMenuManager appendLog:@"Error: Could not connect to Roblox VM (timed out)"];
+        _attachInFlight = NO;
+        [ModMenuManager appendLog:@"Error: Could not connect to Roblox VM (timed out)" fullDetail:[bridge lastAttachDiagnostic]];
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -102,7 +115,7 @@ static NSTimer *_healthTimer = nil;
                 [ModMenuManager showToast:@"Queued (attaching VM)"];
             }
         } else {
-            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Could not run script (%@)", err ?: @"not in a game"]];
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Could not run script (%@)", err ?: @"not in a game"] fullDetail:[bridge lastAttachDiagnostic]];
             [ModMenuManager showToast:(err ?: @"Execute failed")];
         }
     }];
@@ -114,24 +127,27 @@ static NSTimer *_healthTimer = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         _endGen++;
         if (_sessionActive) {
-            if (![[AethericScriptBridge shared] isAttached]) {
+            if (![[AethericScriptBridge shared] isAttached] && !_attachInFlight) {
+                _attachInFlight = YES;
                 _attachGen++;
                 NSUInteger gen = _attachGen;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self attemptAttachWithRetries:30 generation:gen];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self attemptAttachWithRetries:90 generation:gen];
                 });
             }
             return;
         }
         _sessionActive = YES;
         _autoexecRan = NO;
+        _hasConnectedThisSession = NO;
+        _attachInFlight = YES;
         _attachGen++;
         NSUInteger gen = _attachGen;
         [ModMenuManager appendLog:@"System: Joined game session"];
         [self trackStatEvent:@"game_join" eventId:[[NSUUID UUID] UUIDString]];
         [self startSessionMonitor];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self attemptAttachWithRetries:60 generation:gen];
+            [self attemptAttachWithRetries:120 generation:gen];
         });
     });
 }
@@ -140,6 +156,8 @@ static NSTimer *_healthTimer = nil;
     [self stopSessionMonitor];
     _sessionActive = NO;
     _autoexecRan = NO;
+    _hasConnectedThisSession = NO;
+    _attachInFlight = NO;
     _attachGen++;
     [[AethericScriptBridge shared] detach];
     [ModMenuManager appendLog:@"System: Left game session"];

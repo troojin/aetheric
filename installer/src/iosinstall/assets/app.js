@@ -486,9 +486,11 @@ function showRecovery(message, auth = false, accountFull = false) {
     ? "Check the reason above, then sign in again. Your saved pairing is kept."
     : accountFull ? "Your saved apps and pairing are kept when you sign out."
     : "If this keeps happening, close a-Shell mini and run the installer again.";
+  const showRepair = !auth && !accountFull && pairingSaved && remotePairingReady !== true;
+  by("recovery-repair").hidden = !showRepair;
   by("auth-retry").hidden = !auth;
   by("recovery-sign-out").hidden = !accountFull;
-  copyDiagnostics.classList.toggle("secondary", accountFull);
+  copyDiagnostics.classList.toggle("secondary", accountFull || showRepair);
   by("recovery-message").textContent = message || "The installer encountered an error.";
   if (recoveryDialog.open) return;
   by("diagnostics-text").hidden = true;
@@ -818,6 +820,11 @@ async function signOut() {
 
 by("logout").addEventListener("click", () => void signOut());
 by("new-account-open").addEventListener("click", () => by("new-account-dialog").showModal());
+by("recovery-repair").addEventListener("click", () => {
+  recoveryDialog.close();
+  selectTab("sign", true);
+  void requestPairing(true);
+});
 by("recovery-sign-out").addEventListener("click", () => {
   recoveryDialog.close();
   void signOut();

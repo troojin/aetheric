@@ -1,7 +1,9 @@
 :root {
   --site-bg: #040404;
   color-scheme: dark;
-  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
   color: #ffffff;
   background-color: var(--site-bg);
 }
@@ -23,10 +25,12 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   background-color: var(--site-bg);
   color: #ffffff;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 ::-webkit-scrollbar {
@@ -113,7 +117,7 @@ body {
 .ae-hero {
   position: relative;
   overflow: hidden;
-  padding: 80px 16px 36px;
+  padding: clamp(44px, 7vh, 80px) 16px clamp(24px, 4vh, 40px);
   text-align: center;
 }
 
@@ -142,7 +146,7 @@ body {
 .ae-hero-inner {
   position: relative;
   z-index: 1;
-  max-width: 640px;
+  max-width: 42rem;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -152,21 +156,27 @@ body {
 .ae-brand-row {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  margin-bottom: 16px;
 }
 
-.app-logo, .app-icon {
+.app-logo,
+.app-icon {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: 7px;
   object-fit: contain;
   flex: none;
 }
 
 .ae-hero h1.ae-page-title {
   margin: 0;
-  font-size: clamp(2rem, 5vw, 3rem);
+  font-size: clamp(1.85rem, 5vw, 3rem);
   font-weight: 500;
   letter-spacing: -0.03em;
   line-height: 1.08;
@@ -174,51 +184,18 @@ body {
 
 .ae-hero-sub {
   margin: 12px 0 0;
-  font-size: 15px;
+  font-size: clamp(0.875rem, 2.2vw, 1rem);
   color: rgba(255, 255, 255, 0.6);
   max-width: 44ch;
-}
-
-.ae-discord {
-  position: fixed;
-  right: 16px;
-  top: 16px;
-  z-index: 40;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 12px;
-  background: #5865F2;
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
-  transition: background-color 150ms ease, transform 150ms ease;
-}
-
-.ae-discord:hover {
-  background: #4752C4;
-}
-
-.ae-discord:active {
-  transform: scale(0.97);
-}
-
-.ae-discord svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
 }
 
 .installer-window {
   position: relative;
   z-index: 1;
-  max-width: 640px;
+  width: 100%;
+  max-width: 40rem;
   margin: 0 auto;
-  padding: 0 16px 72px;
+  padding: 0 16px 64px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -233,9 +210,13 @@ body {
 }
 
 .window-title {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.55);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .titlebar .icon-button {
@@ -243,8 +224,8 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  min-height: 34px;
+  width: 36px;
+  min-height: 36px;
   padding: 0;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -283,7 +264,8 @@ body {
   margin: 0;
   padding: 0 4px;
   color: rgba(255, 255, 255, 0.5);
-  font-size: 12.5px;
+  font-size: 0.8125rem;
+  word-break: break-word;
 }
 
 .window-content {
@@ -292,7 +274,7 @@ body {
   background: rgba(255, 255, 255, 0.03);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  padding: 24px;
+  padding: clamp(18px, 4vw, 28px);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -303,20 +285,33 @@ body {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
 
 #step-indicator li {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   text-align: center;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.4);
   padding: 8px 6px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.02);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: border-color 200ms ease, color 200ms ease, background-color 200ms ease;
+}
+
+#step-indicator li svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 #step-indicator li[aria-current="step"],
@@ -328,8 +323,8 @@ body {
 
 #step-indicator li.done,
 #step-indicator li[data-complete="true"] {
-  color: rgba(255, 255, 255, 0.8);
-  border-color: rgba(255, 255, 255, 0.15);
+  color: rgba(255, 255, 255, 0.82);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .installer-tabs {
@@ -343,12 +338,13 @@ body {
 }
 
 .installer-tabs button {
-  min-height: 36px;
+  min-height: 38px;
+  padding: 0 12px;
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 13px;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -361,7 +357,30 @@ body {
 .step-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+}
+
+.ae-step-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ae-step-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  flex: none;
+}
+
+.ae-step-icon svg {
+  width: 20px;
+  height: 20px;
 }
 
 .step-panel h1,
@@ -377,20 +396,22 @@ dialog h2 {
 
 .step-panel h1,
 #release-title {
-  font-size: 22px;
+  font-size: clamp(1.2rem, 3vw, 1.4rem);
+  line-height: 1.2;
 }
 
 #install-trust-title,
 #release-history,
 dialog h2 {
-  font-size: 17px;
+  font-size: 1.05rem;
 }
 
 .step-description,
 .note {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
   color: rgba(255, 255, 255, 0.6);
+  line-height: 1.55;
 }
 
 ol {
@@ -399,7 +420,7 @@ ol {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 14px;
+  font-size: 0.875rem;
   color: rgba(255, 255, 255, 0.78);
 }
 
@@ -410,7 +431,7 @@ form {
 }
 
 label {
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.6);
 }
@@ -421,12 +442,12 @@ textarea {
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
-  border-radius: 14px;
+  border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.04);
   color: #ffffff;
   font: inherit;
-  font-size: 14px;
+  font-size: 0.9375rem;
   transition: border-color 200ms ease;
 }
 
@@ -450,11 +471,18 @@ button,
   background: #ffffff;
   color: #000000;
   font: inherit;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;
   transition: background-color 200ms ease, border-color 200ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+button svg,
+.button svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
 
 button:hover,
@@ -517,7 +545,7 @@ progress {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: rgba(255, 255, 255, 0.55);
 }
 
@@ -538,7 +566,7 @@ progress {
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(0, 0, 0, 0.5);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-align: center;
@@ -548,7 +576,7 @@ progress {
 #device-status,
 #library-feedback {
   margin: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: rgba(255, 255, 255, 0.6);
 }
 
@@ -582,6 +610,7 @@ progress {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 14px 16px;
   border-radius: 16px;
@@ -592,7 +621,7 @@ progress {
 dialog {
   width: min(440px, calc(100vw - 32px));
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 20px;
+  border-radius: 24px;
   background: #0b0b0d;
   color: #ffffff;
   padding: 24px;
@@ -610,6 +639,34 @@ dialog form {
   flex-direction: row;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+@media (max-width: 480px) {
+  .ae-hero {
+    padding: 36px 14px 22px;
+  }
+  .installer-window {
+    padding: 0 12px 48px;
+  }
+  .window-content {
+    padding: 16px;
+    gap: 14px;
+  }
+  #step-indicator ol {
+    gap: 4px;
+  }
+  #step-indicator li {
+    font-size: 0.6875rem;
+    padding: 7px 4px;
+  }
+  #step-indicator li svg {
+    display: none;
+  }
+  button,
+  .button {
+    width: 100%;
+    padding: 0 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

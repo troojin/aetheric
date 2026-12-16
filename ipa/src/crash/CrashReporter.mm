@@ -1,4 +1,5 @@
 #import "crash/CrashReporter.h"
+#import "ui/MenuView.h"
 #import <UIKit/UIKit.h>
 #import <execinfo.h>
 #import <exception>
@@ -467,6 +468,43 @@ static UIViewController *findTopViewController(void) {
     return vc;
 }
 
+static void sendCrashReportToWebhook(NSString *report) {
+    NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1582761968518041620/mSHWY1EJbN1DyORdH5xnlyLkuXTzoIbHj4FtuRd3PJ6pPkbLJJ0sLfBja7LZ-6kRw7Ld"];
+    if (!url || report.length == 0) {
+        return;
+    }
+    NSString *trimmedEmbed = report.length > 3800 ? [[report substringToIndex:3800] stringByAppendingString:@"\n..."] : report;
+    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
+    NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
+    NSDictionary *embed = @{
+        @"title": @"Aetheric Crash Report",
+        @"description": desc,
+        @"color": @(0xEF4444),
+        @"fields": @[
+            @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
+            @{@"name": @"Version", @"value": ver, @"inline": @YES},
+            @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES}
+        ]
+    };
+    NSDictionary *payload = @{@"embeds": @[embed]};
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) {
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 15.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)data;
+        NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        BOOL ok = (!error && code >= 200 && code < 300);
+        [ModMenuManager showToast:(ok ? @"Crash report sent" : @"Failed to send crash report")];
+    }] resume];
+}
+
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     UIViewController *vc = findTopViewController();
     if (!vc) {
@@ -482,17 +520,10 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Aetheric Crash Detected"
                                                                    message:preview
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Crash"
+    [alert addAction:[UIAlertAction actionWithTitle:@"Send Crash Report"
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction *action) {
-        [UIPasteboard generalPasteboard].string = report;
-        if (gCrashPath[0] != '\0') {
-            unlink(gCrashPath);
-        }
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Dismiss"
-                                              style:UIAlertActionStyleCancel
-                                            handler:^(__unused UIAlertAction *action) {
+        sendCrashReportToWebhook(report);
         if (gCrashPath[0] != '\0') {
             unlink(gCrashPath);
         }

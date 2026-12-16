@@ -135,11 +135,11 @@ static bool isPlausibleAnyAlignPtr(uintptr_t p) {
     return stripped >= 0x100000000ULL && stripped < 0x0000800000000000ULL;
 }
 
-static std::string readJobName(uintptr_t jobAddr) {
-    if (!isPlausiblePtr(jobAddr)) {
+static std::string readStdStringPtr(uintptr_t strPtr) {
+    if (!isPlausiblePtr(strPtr)) {
         return {};
     }
-    const uint8_t *s = reinterpret_cast<const uint8_t *>(jobAddr + 0x18);
+    const uint8_t *s = reinterpret_cast<const uint8_t *>(strPtr);
     int8_t tag = static_cast<int8_t>(s[23]);
     if (tag < 0) {
         uintptr_t ptr = *reinterpret_cast<const uintptr_t *>(s);
@@ -154,6 +154,22 @@ static std::string readJobName(uintptr_t jobAddr) {
         return {};
     }
     return std::string(reinterpret_cast<const char *>(s), len);
+}
+
+static std::string readJobName(uintptr_t jobAddr) {
+    if (!isPlausiblePtr(jobAddr)) {
+        return {};
+    }
+    return readStdStringPtr(jobAddr + 0x18);
+}
+
+static std::string readDataModelName(void *dm) {
+    if (!dm || !gAPI.off) {
+        return {};
+    }
+    uintptr_t instOff = gAPI.off->dataModelInstanceOffset ? gAPI.off->dataModelInstanceOffset : 0x1F0;
+    uintptr_t namePtr = *reinterpret_cast<const uintptr_t *>(reinterpret_cast<const uint8_t *>(dm) + instOff + 0x68);
+    return readStdStringPtr(namePtr);
 }
 
 static const VersionOffsets *selectVersionOffsets() {
@@ -770,7 +786,6 @@ static void bridgeSetCapabilities(lua_State *L, uint64_t caps) {
     if (!isPlausiblePtr(reinterpret_cast<uintptr_t>(extra))) {
         return;
     }
-    *reinterpret_cast<uint64_t *>(extra + 0x38) = caps;
     *reinterpret_cast<uint64_t *>(extra + gAPI.off->extraCapabilities) = caps;
 }
 
@@ -1089,6 +1104,13 @@ static bool isUGCGameJob(void *job, int32_t *outType = nullptr, int32_t *outSubT
     if (outSubType) {
         *outSubType = subType;
     }
+    std::string dmName = readDataModelName(dm);
+    if (dmName == "Ugc") {
+        return true;
+    }
+    if (dmName == "LuaApp") {
+        return false;
+    }
     if (dmType == 0) {
         return true;
     }
@@ -1150,6 +1172,7 @@ static void *findWaitingHybridScriptsJob() {
     uintptr_t targetVtable = static_cast<uintptr_t>(gAPI.slide) + off->whsjVtable;
     void *bestType0Job = nullptr;
     void *bestOtherUGCJob = nullptr;
+    void *fallbackInGameJob = nullptr;
     size_t jobCount = 0;
     size_t whsjHits = 0;
     size_t whsjNameHits = 0;
@@ -1160,6 +1183,7 @@ static void *findWaitingHybridScriptsJob() {
     int32_t sampleDmType = -99;
     int32_t sampleSubType = -99;
     std::string subTypesStr;
+    std::string dmNamesStr;
     std::string sampleNames;
 
     MutexGuardLayout guard{};
@@ -1199,11 +1223,19 @@ static void *findWaitingHybridScriptsJob() {
             int32_t dmType = -1;
             int32_t subType = -1;
             if (!isUGCGameJob(candidate, &dmType, &subType)) {
-                if (isPlausiblePtr(scAddr) && !decodeGlobalState(reinterpret_cast<void *>(scAddr))) {
+                void *scPtr = isPlausiblePtr(scAddr) ? reinterpret_cast<void *>(scAddr) : nullptr;
+                bool decoded = scPtr && (decodeGlobalState(scPtr) != nullptr);
+                if (scPtr && !decoded) {
                     decodeFail++;
                 }
                 if (dmType == 4) {
                     dm4Rejected++;
+                }
+                std::string dmName = scPtr ? readDataModelName(resolveDataModelFromScriptContext(scPtr)) : std::string();
+                if (!dmNamesStr.empty()) dmNamesStr += ",";
+                dmNamesStr += dmName.empty() ? "?" : dmName;
+                if (decoded && dmName != "LuaApp") {
+                    fallbackInGameJob = candidate;
                 }
                 sampleDmType = dmType;
                 sampleSubType = subType;
@@ -1223,13 +1255,22 @@ static void *findWaitingHybridScriptsJob() {
 
     gAPI.mutexUnlock(&guard);
     void *result = bestType0Job ? bestType0Job : bestOtherUGCJob;
+    if (!result && fallbackInGameJob && whsjHits >= 2 && gAPI.getSingleSurfaceApp && gAPI.singleSurfaceIsInGame) {
+        void *app = gAPI.getSingleSurfaceApp();
+        if (isPlausiblePtr(reinterpret_cast<uintptr_t>(app))) {
+            void *impl = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(app) + 8);
+            if (isPlausiblePtr(reinterpret_cast<uintptr_t>(impl)) && gAPI.singleSurfaceIsInGame(app)) {
+                result = fallbackInGameJob;
+            }
+        }
+    }
     if (!result) {
-        gLastAttachDiag = [NSString stringWithFormat:@"ver=%s slide=0x%lx ts=0x%lx vec=[0x%lx..0x%lx] jobs=%zu vtHits=%zu nameHits=%zu sc=0x%lx decFail=%zu dm4=%zu dmType=%d sub=%d subs=[%s] sampVt=0x%lx names=[%s]",
+        gLastAttachDiag = [NSString stringWithFormat:@"ver=%s slide=0x%lx ts=0x%lx vec=[0x%lx..0x%lx] jobs=%zu vtHits=%zu nameHits=%zu sc=0x%lx decFail=%zu dm4=%zu dmType=%d sub=%d subs=[%s] dms=[%s] sampVt=0x%lx names=[%s]",
                            off->shortVersion, (long)gAPI.slide, (unsigned long)ts,
                            (unsigned long)beginAddr, (unsigned long)endAddr,
                            jobCount, whsjHits, whsjNameHits, (unsigned long)sampleSc,
                            decodeFail, dm4Rejected, (int)sampleDmType, (int)sampleSubType,
-                           subTypesStr.c_str(),
+                           subTypesStr.c_str(), dmNamesStr.c_str(),
                            (unsigned long)(sampleJobVt ? (sampleJobVt - gAPI.slide) : 0),
                            sampleNames.c_str()];
     }
@@ -1341,11 +1382,11 @@ static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource)
     }
 
     void *coExtra = gAPI.luaGetThreadData(co);
-    if (isPlausiblePtr(reinterpret_cast<uintptr_t>(coExtra))) {
-        *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(coExtra) + 0x30) = 8;
-        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + 0x38) = kFullCapabilities;
-        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + 0x40) = 0;
-        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + 0x48) = kFullCapabilities;
+    if (isPlausiblePtr(reinterpret_cast<uintptr_t>(coExtra)) && gAPI.off) {
+        *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraIdentity) = 8;
+        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraCapabilities) = kFullCapabilities;
+        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraScript) = 0;
+        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraScript + 8) = 0;
     }
 
     if (gAPI.sandboxThread && gAPI.luaReplace) {
@@ -1487,11 +1528,15 @@ static bool attachLocked() {
 
     void *sc = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(job) + gAPI.off->whsjScriptContext);
     if (!isPlausiblePtr(reinterpret_cast<uintptr_t>(sc))) {
+        gLastAttachDiag = [NSString stringWithFormat:@"attachLocked: sc=0x%lx invalid job=0x%lx",
+                           (unsigned long)sc, (unsigned long)job];
         return false;
     }
 
     lua_State *L = decodeGlobalState(sc);
     if (!L) {
+        gLastAttachDiag = [NSString stringWithFormat:@"attachLocked: decodeGlobalState failed sc=0x%lx job=0x%lx",
+                           (unsigned long)sc, (unsigned long)job];
         return false;
     }
 
@@ -1508,6 +1553,8 @@ static bool attachLocked() {
     void ***vtSlot = reinterpret_cast<void ***>(job);
     void **curVt = *vtSlot;
     if (!isPlausiblePtr(reinterpret_cast<uintptr_t>(curVt))) {
+        gLastAttachDiag = [NSString stringWithFormat:@"attachLocked: curVt=0x%lx invalid job=0x%lx",
+                           (unsigned long)curVt, (unsigned long)job];
         return false;
     }
 
@@ -1663,7 +1710,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
             }
         }
         if (needsRetry) {
-            schedulePendingAttachRetry(40);
+            schedulePendingAttachRetry(120);
         }
     });
     return YES;

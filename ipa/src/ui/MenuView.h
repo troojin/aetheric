@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)setOnRunScript:(void (^)(NSString *source))handler;
 + (void)showToast:(NSString *)message;
 + (void)appendLog:(NSString *)message;
++ (void)appendLog:(NSString *)message fullDetail:(nullable NSString *)fullDetail;
 + (void)appendRobloxLog:(NSString *)message;
 
 @end

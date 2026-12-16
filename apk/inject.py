@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-import lief
 
 
 def _decode_u8_len(buf, pos):
@@ -145,6 +144,107 @@ def patch_resources_arsc_package(data, old_pkg, new_pkg):
     return bytes(out)
 
 
+def patch_elf_needed_inplace(so_path, lib_name):
+    with open(so_path, "rb") as f:
+        data = bytearray(f.read())
+
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise RuntimeError("Expected 64-bit little-endian ELF")
+
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+
+    dyn_off = None
+    dyn_size = None
+    load_segs = []
+    for i in range(e_phnum):
+        p = e_phoff + i * e_phentsize
+        p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = struct.unpack_from("<IIQQQQQQ", data, p)
+        if p_type == 1:
+            load_segs.append((p_offset, p_vaddr, p_filesz))
+        elif p_type == 2:
+            dyn_off = p_offset
+            dyn_size = p_filesz
+
+    if dyn_off is None:
+        raise RuntimeError("PT_DYNAMIC not found")
+
+    def vaddr_to_off(va):
+        for off, v, sz in load_segs:
+            if v <= va < v + sz:
+                return off + (va - v)
+        raise RuntimeError(f"Cannot map vaddr {hex(va)}")
+
+    strtab_va = None
+    strsz = None
+    needed_offsets = []
+    soname_pos = None
+    flags1_pos = None
+    strsz_pos = None
+
+    for off in range(dyn_off, dyn_off + dyn_size, 16):
+        d_tag, d_val = struct.unpack_from("<qQ", data, off)
+        if d_tag == 0:
+            break
+        elif d_tag == 1:
+            needed_offsets.append(d_val)
+        elif d_tag == 5:
+            strtab_va = d_val
+        elif d_tag == 10:
+            strsz = d_val
+            strsz_pos = off
+        elif d_tag == 14:
+            soname_pos = off
+        elif d_tag == 0x6FFFFFFB:
+            flags1_pos = off
+
+    if strtab_va is None or strsz is None or strsz_pos is None:
+        raise RuntimeError("Missing DT_STRTAB or DT_STRSZ")
+
+    strtab_off = vaddr_to_off(strtab_va)
+    for noff in needed_offsets:
+        end = data.find(b"\x00", strtab_off + noff)
+        if data[strtab_off + noff : end].decode("utf-8", errors="ignore") == lib_name:
+            return
+
+    lib_bytes = lib_name.encode("utf-8") + b"\x00"
+    shstr_off = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+
+    rela_plt_end = None
+    rodata_start = None
+    for i in range(e_shnum):
+        s = e_shoff + i * e_shentsize
+        sh_name, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, s)
+        nend = data.find(b"\x00", shstr_off + sh_name)
+        sname = data[shstr_off + sh_name : nend].decode("utf-8", errors="ignore")
+        if sname == ".rela.plt":
+            rela_plt_end = sh_offset + sh_size
+        elif sname == ".rodata":
+            rodata_start = sh_offset
+
+    if not rela_plt_end or not rodata_start or rodata_start - rela_plt_end < len(lib_bytes):
+        raise RuntimeError("Insufficient zero padding after .rela.plt for DT_NEEDED string")
+
+    pad_off = (rela_plt_end + 7) & ~7
+    if pad_off + len(lib_bytes) > rodata_start or any(b != 0 for b in data[pad_off : pad_off + len(lib_bytes)]):
+        raise RuntimeError("Padding after .rela.plt is not empty")
+
+    target_slot = soname_pos if soname_pos is not None else flags1_pos
+    if target_slot is None:
+        raise RuntimeError("No replaceable .dynamic slot found")
+
+    data[pad_off : pad_off + len(lib_bytes)] = lib_bytes
+    new_str_offset = pad_off - strtab_off
+    new_strsz = (pad_off + len(lib_bytes)) - strtab_off
+    struct.pack_into("<Q", data, strsz_pos + 8, new_strsz)
+    struct.pack_into("<qQ", data, target_slot, 1, new_str_offset)
+
+    with open(so_path, "wb") as f:
+        f.write(data)
+
+
 def find_sdk_tool(name):
     found = shutil.which(name)
     if found:
@@ -208,12 +308,7 @@ def inject_apk(apk_path, so_path, output_path):
 
         shutil.copy2(so_path, os.path.join(lib_dir, "libaetheric.so"))
 
-        elf = lief.ELF.parse(roblox_so)
-        if elf is None:
-            raise RuntimeError("Failed to parse libroblox.so")
-        if "libaetheric.so" not in elf.libraries:
-            elf.add_library("libaetheric.so")
-        elf.write(roblox_so)
+        patch_elf_needed_inplace(roblox_so, "libaetheric.so")
 
         manifest_path = os.path.join(tmp, "AndroidManifest.xml")
         if os.path.isfile(manifest_path):
