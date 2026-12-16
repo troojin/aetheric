@@ -6,6 +6,7 @@
 #import <UIKit/UIKit.h>
 
 #import "ui/MenuView.h"
+#import "crash/CrashReporter.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -301,6 +302,11 @@ static int hook_onIndexLua(lua_State *L) {
 }
 
 static int hook_onNamecallLua(lua_State *L) {
+    static bool sLoggedFirstNamecall = false;
+    if (!sLoggedFirstNamecall) {
+        sLoggedFirstNamecall = true;
+        [AethericCrashReporter setBreadcrumb:"lua:namecall"];
+    }
     const auto *off = gEnvLua.offsets;
     uint8_t *ts = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
     if (ts) {
@@ -2492,6 +2498,37 @@ static void installLazyLuaHooks(lua_State *L) {
         ncTypeAfter = gEnvLua.type(L, -1);
         gEnvLua.settop(L, gameIdx);
     }
+
+    gEnvLua.getfield(L, gameIdx, "Players");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.getfield(L, -1, "LocalPlayer");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+            NSString *uname = nil;
+            NSString *dname = nil;
+            int64_t uid = 0;
+            gEnvLua.getfield(L, -1, "Name");
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+                const char *s = gEnvLua.tolstring(L, -1, nullptr);
+                if (s) uname = [NSString stringWithUTF8String:s];
+            }
+            gEnvLua.settop(L, -2);
+            gEnvLua.getfield(L, -1, "DisplayName");
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+                const char *s = gEnvLua.tolstring(L, -1, nullptr);
+                if (s) dname = [NSString stringWithUTF8String:s];
+            }
+            gEnvLua.settop(L, -2);
+            gEnvLua.getfield(L, -1, "UserId");
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER) {
+                uid = static_cast<int64_t>(gEnvLua.tonumberx(L, -1, nullptr));
+            }
+            gEnvLua.settop(L, -2);
+            if (uid > 0 || uname.length > 0) {
+                [AethericCrashReporter setRobloxAccount:uname displayName:dname userId:uid];
+            }
+        }
+    }
+    gEnvLua.settop(L, gameIdx);
 
     gEnvLua.settop(L, startTop);
     gLazyLuaHooksInstalled = true;

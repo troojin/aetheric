@@ -51,6 +51,7 @@ int envGetNewCClosureTargetRef(const void *cl);
 void envCopyProtoCapsRecursive(void *proto, const uint64_t *capsPtr);
 
 std::string envHashSHA256Hex(const uint8_t *bytes, size_t len);
+std::string envHashSHA384Hex(const uint8_t *bytes, size_t len);
 std::string envPersistentHWID(void);
 std::string envAssetRootDirectory(void);
 

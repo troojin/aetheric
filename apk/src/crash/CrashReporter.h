@@ -3,12 +3,17 @@
 #include <stdint.h>
 #include <string>
 
-class AethericCrashReporter {
-public:
-    static void install();
-    static void rearm();
-    static void setBreadcrumb(const char *stage);
-    static void setLastExec(const std::string &source);
-    static void setRobloxBase(uintptr_t base);
-    static std::string consumePendingCrashReport();
-};
+namespace AethericCrashReporter {
+
+void install();
+void rearm();
+void setBreadcrumb(const char *stage);
+void setLastExec(const std::string &source);
+void setRobloxBase(uintptr_t base);
+void recordLog(const std::string &line);
+void noteWhsjPump();
+void setRobloxAccount(const std::string &username, const std::string &displayName, int64_t userId);
+std::string consumePendingCrashReport();
+bool sendCrashReportToWebhook(const std::string &reportText, std::string *errorOut = nullptr);
+
+}

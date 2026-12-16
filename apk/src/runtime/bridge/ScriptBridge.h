@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdint.h>
 #include <string>
 
 class AethericScriptBridge {
@@ -13,6 +14,8 @@ public:
     int checkSessionHealth();
     bool executeSource(const std::string &source, std::string *errorOut = nullptr);
     std::string lastAttachDiagnostic();
+    void onStep(void *job);
+    uintptr_t robloxBase();
 
 private:
     AethericScriptBridge() = default;

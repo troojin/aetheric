@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "Mm6tu57nsP4=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\pierr\\Documents\\Dev & Projects\\aetheric\\windows\\Aetheric.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\pierr\\.nuget\\packages\\microsoft.web.webview2\\1.0.3179.45\\microsoft.web.webview2.1.0.3179.45.nupkg.sha512"
+  ],
+  "logs": []
+}

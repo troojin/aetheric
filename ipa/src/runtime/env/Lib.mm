@@ -1,4 +1,6 @@
 #include "runtime/env/Internal.h"
+#import "crash/CrashReporter.h"
+#import "ui/MenuView.h"
 
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -882,6 +884,7 @@ static int l_httpget(lua_State *L) {
     NSDictionary<NSString *, NSString *> *headers = @{ @"Aetheric-Fingerprint": envPersistentHWID() };
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:headers body:nil];
     if (!resp.success) {
+        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
         return envRaiseError(L, "HTTP request failed");
     }
     NSData *bodyData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
@@ -923,6 +926,7 @@ static int l_httppost(lua_State *L) {
     };
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"POST" headers:headers body:bodyStr];
     if (!resp.success) {
+        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
         return envRaiseError(L, "HTTP request failed");
     }
     NSData *bodyData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
@@ -1167,6 +1171,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
 }
 
 int envHttpGetImpl(lua_State *L) {
+    [AethericCrashReporter setBreadcrumb:"lua:httpget"];
     return l_httpget(L);
 }
 

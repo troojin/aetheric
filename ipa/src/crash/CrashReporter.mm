@@ -1,6 +1,7 @@
 #import "crash/CrashReporter.h"
 #import "ui/MenuView.h"
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 #import <execinfo.h>
 #import <exception>
 #import <fcntl.h>
@@ -12,14 +13,28 @@
 #import <stdlib.h>
 #import <string.h>
 #import <sys/ucontext.h>
+#import <time.h>
 #import <unistd.h>
 
 namespace {
 
+static constexpr int kMaxTrail = 10;
+static constexpr int kMaxLogs = 8;
+
 static char gCrashPath[1024] = {0};
 static char gStagePath[1024] = {0};
 static char gBreadcrumb[160] = "app:init";
-static char gLastExec[96] = "none";
+static char gLastExec[128] = "none";
+static char gTrail[kMaxTrail][112] = {};
+static int gTrailHead = 0;
+static int gTrailCount = 0;
+static char gRecentLogs[kMaxLogs][192] = {};
+static int gLogHead = 0;
+static int gLogCount = 0;
+static uint64_t gStartNs = 0;
+static uint64_t gLastStageNs = 0;
+static volatile uint32_t gIdlePumpsSinceStage = 0;
+static bool gHasExecuted = false;
 static volatile sig_atomic_t gCrashHandling = 0;
 static volatile sig_atomic_t gInForeground = 1;
 
@@ -32,6 +47,12 @@ static uintptr_t gMainExecEnd = 0;
 
 static mach_port_t gExcPort = MACH_PORT_NULL;
 static pthread_t gExcThread = nullptr;
+
+static uint64_t nowNs(void) {
+    struct timespec ts = {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
 
 static void refreshImageRanges(void) {
     uint32_t cnt = _dyld_image_count();
@@ -85,17 +106,13 @@ static size_t appendHex(char *dst, size_t pos, size_t cap, uint64_t val) {
     return pos;
 }
 
-static size_t appendDec(char *dst, size_t pos, size_t cap, int val) {
-    if (val < 0) {
-        if (pos + 1 < cap) dst[pos++] = '-';
-        val = -val;
-    }
-    char tmp[16];
+static size_t appendU64(char *dst, size_t pos, size_t cap, uint64_t val) {
+    char tmp[24];
     int n = 0;
     if (val == 0) {
         tmp[n++] = '0';
     } else {
-        while (val > 0 && n < 16) {
+        while (val > 0 && n < 24) {
             tmp[n++] = static_cast<char>('0' + (val % 10));
             val /= 10;
         }
@@ -105,6 +122,20 @@ static size_t appendDec(char *dst, size_t pos, size_t cap, int val) {
     }
     dst[pos] = '\0';
     return pos;
+}
+
+static size_t appendDec(char *dst, size_t pos, size_t cap, int val) {
+    if (val < 0) {
+        if (pos + 1 < cap) dst[pos++] = '-';
+        val = -val;
+    }
+    return appendU64(dst, pos, cap, static_cast<uint64_t>(val));
+}
+
+static const char *baseFileName(const char *path) {
+    if (!path) return "unknown";
+    const char *slash = strrchr(path, '/');
+    return slash ? (slash + 1) : path;
 }
 
 static size_t appendAddrWithImage(char *dst, size_t pos, size_t cap, uintptr_t addr) {
@@ -121,6 +152,117 @@ static size_t appendAddrWithImage(char *dst, size_t pos, size_t cap, uintptr_t a
         pos = appendStr(dst, pos, cap, " (App+");
         pos = appendHex(dst, pos, cap, addr - gMainExecBase);
         pos = appendStr(dst, pos, cap, ")");
+    } else {
+        uintptr_t bestBase = 0;
+        const char *bestName = nullptr;
+        uint32_t cnt = _dyld_image_count();
+        for (uint32_t i = 0; i < cnt; i++) {
+            uintptr_t b = reinterpret_cast<uintptr_t>(_dyld_get_image_header(i));
+            if (b && b <= addr && b > bestBase && (addr - b) < 0x04000000ULL) {
+                bestBase = b;
+                bestName = _dyld_get_image_name(i);
+            }
+        }
+        if (bestName && bestBase) {
+            pos = appendStr(dst, pos, cap, " (");
+            pos = appendStr(dst, pos, cap, baseFileName(bestName));
+            pos = appendStr(dst, pos, cap, "+");
+            pos = appendHex(dst, pos, cap, addr - bestBase);
+            pos = appendStr(dst, pos, cap, ")");
+        }
+    }
+    return pos;
+}
+
+static size_t appendMemoryAndUptime(char *dst, size_t pos, size_t cap) {
+    uint64_t now = nowNs();
+    uint64_t upMs = gStartNs ? (now - gStartNs) / 1000000ULL : 0;
+    uint64_t stageAgeMs = gLastStageNs ? (now - gLastStageNs) / 1000000ULL : 0;
+    pos = appendStr(dst, pos, cap, "UptimeMs: ");
+    pos = appendU64(dst, pos, cap, upMs);
+    pos = appendStr(dst, pos, cap, " | StageAgeMs: ");
+    pos = appendU64(dst, pos, cap, stageAgeMs);
+    pos = appendStr(dst, pos, cap, " | IdlePumps: ");
+    pos = appendU64(dst, pos, cap, gIdlePumpsSinceStage);
+    pos = appendStr(dst, pos, cap, "\n");
+
+    task_vm_info_data_t vmInfo = {};
+    mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vmInfo), &vmCount) == KERN_SUCCESS) {
+        pos = appendStr(dst, pos, cap, "Memory: phys=");
+        pos = appendU64(dst, pos, cap, vmInfo.phys_footprint / (1024ULL * 1024ULL));
+        pos = appendStr(dst, pos, cap, "MB res=");
+        pos = appendU64(dst, pos, cap, vmInfo.resident_size / (1024ULL * 1024ULL));
+        pos = appendStr(dst, pos, cap, "MB\n");
+    }
+    return pos;
+}
+
+static size_t appendTrailAndLogs(char *dst, size_t pos, size_t cap) {
+    if (gTrailCount > 0) {
+        pos = appendStr(dst, pos, cap, "Trail:\n");
+        int start = (gTrailHead - gTrailCount + kMaxTrail) % kMaxTrail;
+        for (int i = 0; i < gTrailCount; i++) {
+            int idx = (start + i) % kMaxTrail;
+            pos = appendStr(dst, pos, cap, "  ");
+            pos = appendStr(dst, pos, cap, gTrail[idx]);
+            pos = appendStr(dst, pos, cap, "\n");
+        }
+    }
+    if (gLogCount > 0) {
+        pos = appendStr(dst, pos, cap, "RecentLogs:\n");
+        int start = (gLogHead - gLogCount + kMaxLogs) % kMaxLogs;
+        for (int i = 0; i < gLogCount; i++) {
+            int idx = (start + i) % kMaxLogs;
+            pos = appendStr(dst, pos, cap, "  ");
+            pos = appendStr(dst, pos, cap, gRecentLogs[idx]);
+            pos = appendStr(dst, pos, cap, "\n");
+        }
+    }
+    return pos;
+}
+
+static size_t appendThreadName(char *dst, size_t pos, size_t cap, pthread_t pt) {
+    if (!pt) return pos;
+    char tname[64] = {0};
+    if (pthread_getname_np(pt, tname, sizeof(tname)) == 0 && tname[0] != '\0') {
+        pos = appendStr(dst, pos, cap, "Thread: ");
+        pos = appendStr(dst, pos, cap, tname);
+        pos = appendStr(dst, pos, cap, "\n");
+    }
+    return pos;
+}
+
+static size_t appendRegisters(char *dst, size_t pos, size_t cap, const arm_thread_state64_t &ts) {
+    pos = appendStr(dst, pos, cap, "Regs:\n");
+    for (int i = 0; i < 8; i += 2) {
+        pos = appendStr(dst, pos, cap, "  x");
+        pos = appendDec(dst, pos, cap, i);
+        pos = appendStr(dst, pos, cap, "=");
+        pos = appendHex(dst, pos, cap, ts.__x[i]);
+        pos = appendStr(dst, pos, cap, " x");
+        pos = appendDec(dst, pos, cap, i + 1);
+        pos = appendStr(dst, pos, cap, "=");
+        pos = appendHex(dst, pos, cap, ts.__x[i + 1]);
+        pos = appendStr(dst, pos, cap, "\n");
+    }
+    pos = appendStr(dst, pos, cap, "  fp=");
+    pos = appendHex(dst, pos, cap, arm_thread_state64_get_fp(ts));
+    pos = appendStr(dst, pos, cap, " cpsr=");
+    pos = appendHex(dst, pos, cap, ts.__cpsr);
+    pos = appendStr(dst, pos, cap, "\n");
+    return pos;
+}
+
+static size_t appendBacktraceFrames(char *dst, size_t pos, size_t cap, void *const *frames, int fcnt) {
+    if (fcnt <= 0) return pos;
+    pos = appendStr(dst, pos, cap, "Frames:\n");
+    for (int i = 0; i < fcnt; i++) {
+        pos = appendStr(dst, pos, cap, "  #");
+        pos = appendDec(dst, pos, cap, i);
+        pos = appendStr(dst, pos, cap, " ");
+        pos = appendAddrWithImage(dst, pos, cap, reinterpret_cast<uintptr_t>(frames[i]));
+        pos = appendStr(dst, pos, cap, "\n");
     }
     return pos;
 }
@@ -140,15 +282,22 @@ static void writeStageFile(const char *tag) {
     if (gStagePath[0] == '\0' || !tag) {
         return;
     }
-    char buf[256];
+    char buf[3072];
     size_t pos = 0;
-    pos = appendStr(buf, pos, sizeof(buf), "Stage: ");
-    pos = appendStr(buf, pos, sizeof(buf), tag);
-    pos = appendStr(buf, pos, sizeof(buf), "\nModMenuBase: ");
-    pos = appendHex(buf, pos, sizeof(buf), gModMenuBase);
-    pos = appendStr(buf, pos, sizeof(buf), "\nRobloxLibBase: ");
-    pos = appendHex(buf, pos, sizeof(buf), gRobloxLibBase);
-    pos = appendStr(buf, pos, sizeof(buf), "\n");
+    const size_t cap = sizeof(buf);
+    pos = appendStr(buf, pos, cap, "Stage: ");
+    pos = appendStr(buf, pos, cap, tag);
+    pos = appendStr(buf, pos, cap, "\nLastExec: ");
+    pos = appendStr(buf, pos, cap, gLastExec);
+    pos = appendStr(buf, pos, cap, "\nModMenuBase: ");
+    pos = appendHex(buf, pos, cap, gModMenuBase);
+    pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
+    pos = appendHex(buf, pos, cap, gRobloxLibBase);
+    pos = appendStr(buf, pos, cap, "\nMainExecBase: ");
+    pos = appendHex(buf, pos, cap, gMainExecBase);
+    pos = appendStr(buf, pos, cap, "\n");
+    pos = appendMemoryAndUptime(buf, pos, cap);
+    pos = appendTrailAndLogs(buf, pos, cap);
     writeFileRaw(gStagePath, buf, pos);
 }
 
@@ -176,9 +325,18 @@ static const char *machExcName(int exc) {
         case EXC_BAD_ACCESS:      return "EXC_BAD_ACCESS";
         case EXC_BAD_INSTRUCTION: return "EXC_BAD_INSTRUCTION";
         case EXC_ARITHMETIC:      return "EXC_ARITHMETIC";
+        case EXC_SOFTWARE:        return "EXC_SOFTWARE";
         case EXC_BREAKPOINT:      return "EXC_BREAKPOINT";
         case EXC_CRASH:           return "EXC_CRASH";
         default:                  return "EXC_UNKNOWN";
+    }
+}
+
+static const char *kernReturnName(int64_t code) {
+    switch (code) {
+        case KERN_INVALID_ADDRESS:    return "KERN_INVALID_ADDRESS";
+        case KERN_PROTECTION_FAILURE: return "KERN_PROTECTION_FAILURE";
+        default:                      return nullptr;
     }
 }
 
@@ -211,7 +369,9 @@ static void crashSignalHandler(int sig, siginfo_t *info, void *uap) {
     pos = appendDec(buf, pos, cap, info ? info->si_code : 0);
     pos = appendStr(buf, pos, cap, "\nFaultAddr: ");
     pos = appendHex(buf, pos, cap, info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0);
-    pos = appendStr(buf, pos, cap, "\nBreadcrumb: ");
+    pos = appendStr(buf, pos, cap, "\n");
+    pos = appendThreadName(buf, pos, cap, pthread_self());
+    pos = appendStr(buf, pos, cap, "Breadcrumb: ");
     pos = appendStr(buf, pos, cap, gBreadcrumb);
     pos = appendStr(buf, pos, cap, "\nLastExec: ");
     pos = appendStr(buf, pos, cap, gLastExec);
@@ -220,12 +380,14 @@ static void crashSignalHandler(int sig, siginfo_t *info, void *uap) {
     pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
     pos = appendHex(buf, pos, cap, gRobloxLibBase);
     pos = appendStr(buf, pos, cap, "\n");
+    pos = appendMemoryAndUptime(buf, pos, cap);
 
     ucontext_t *uc = reinterpret_cast<ucontext_t *>(uap);
     if (uc && uc->uc_mcontext) {
-        uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext->__ss.__pc);
-        uintptr_t lr = static_cast<uintptr_t>(uc->uc_mcontext->__ss.__lr);
-        uintptr_t sp = static_cast<uintptr_t>(uc->uc_mcontext->__ss.__sp);
+        const arm_thread_state64_t &ss = uc->uc_mcontext->__ss;
+        uintptr_t pc = static_cast<uintptr_t>(arm_thread_state64_get_pc(ss));
+        uintptr_t lr = static_cast<uintptr_t>(arm_thread_state64_get_lr(ss));
+        uintptr_t sp = static_cast<uintptr_t>(arm_thread_state64_get_sp(ss));
         pos = appendStr(buf, pos, cap, "PC: ");
         pos = appendAddrWithImage(buf, pos, cap, pc);
         pos = appendStr(buf, pos, cap, "\nLR: ");
@@ -233,23 +395,14 @@ static void crashSignalHandler(int sig, siginfo_t *info, void *uap) {
         pos = appendStr(buf, pos, cap, "\nSP: ");
         pos = appendHex(buf, pos, cap, sp);
         pos = appendStr(buf, pos, cap, "\n");
+        pos = appendRegisters(buf, pos, cap, ss);
     }
-
-    writeFileRaw(gCrashPath, buf, pos);
 
     void *frames[24] = {};
     int fcnt = backtrace(frames, 24);
-    if (fcnt > 0) {
-        pos = appendStr(buf, pos, cap, "Backtrace:\n");
-        for (int i = 0; i < fcnt; i++) {
-            pos = appendStr(buf, pos, cap, "  #");
-            pos = appendDec(buf, pos, cap, i);
-            pos = appendStr(buf, pos, cap, " ");
-            pos = appendAddrWithImage(buf, pos, cap, reinterpret_cast<uintptr_t>(frames[i]));
-            pos = appendStr(buf, pos, cap, "\n");
-        }
-        writeFileRaw(gCrashPath, buf, pos);
-    }
+    pos = appendBacktraceFrames(buf, pos, cap, frames, fcnt);
+    pos = appendTrailAndLogs(buf, pos, cap);
+    writeFileRaw(gCrashPath, buf, pos);
 
     restoreAndRaise(sig);
 }
@@ -300,9 +453,22 @@ static void *machExceptionLoop(void *) {
             pos = appendDec(buf, pos, cap, req.exception);
             pos = appendStr(buf, pos, cap, ")\nCode0: ");
             pos = appendHex(buf, pos, cap, req.codeCnt > 0 ? static_cast<uint64_t>(req.code[0]) : 0);
+            if (req.exception == EXC_BAD_ACCESS && req.codeCnt > 0) {
+                const char *kname = kernReturnName(req.code[0]);
+                if (kname) {
+                    pos = appendStr(buf, pos, cap, " (");
+                    pos = appendStr(buf, pos, cap, kname);
+                    pos = appendStr(buf, pos, cap, ")");
+                }
+            }
             pos = appendStr(buf, pos, cap, "\nFaultAddr: ");
             pos = appendHex(buf, pos, cap, req.codeCnt > 1 ? static_cast<uint64_t>(req.code[1]) : 0);
-            pos = appendStr(buf, pos, cap, "\nBreadcrumb: ");
+            pos = appendStr(buf, pos, cap, "\n");
+            mach_port_t thr = req.thread.name;
+            if (thr != MACH_PORT_NULL) {
+                pos = appendThreadName(buf, pos, cap, pthread_from_mach_thread_np(thr));
+            }
+            pos = appendStr(buf, pos, cap, "Breadcrumb: ");
             pos = appendStr(buf, pos, cap, gBreadcrumb);
             pos = appendStr(buf, pos, cap, "\nLastExec: ");
             pos = appendStr(buf, pos, cap, gLastExec);
@@ -311,10 +477,10 @@ static void *machExceptionLoop(void *) {
             pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
             pos = appendHex(buf, pos, cap, gRobloxLibBase);
             pos = appendStr(buf, pos, cap, "\n");
+            pos = appendMemoryAndUptime(buf, pos, cap);
 
             writeFileRaw(gCrashPath, buf, pos);
 
-            mach_port_t thr = req.thread.name;
             if (thr != MACH_PORT_NULL) {
                 arm_thread_state64_t ts = {};
                 mach_msg_type_number_t stateCnt = ARM_THREAD_STATE64_COUNT;
@@ -330,11 +496,12 @@ static void *machExceptionLoop(void *) {
                     pos = appendStr(buf, pos, cap, "\nSP: ");
                     pos = appendHex(buf, pos, cap, sp);
                     pos = appendStr(buf, pos, cap, "\n");
+                    pos = appendRegisters(buf, pos, cap, ts);
                     writeFileRaw(gCrashPath, buf, pos);
 
                     pos = appendStr(buf, pos, cap, "Frames:\n");
                     uintptr_t curFp = fp;
-                    for (int fi = 0; fi < 16 && curFp >= 0x100000000ULL && curFp < 0x0000800000000000ULL && (curFp & 0x7ULL) == 0; fi++) {
+                    for (int fi = 0; fi < 24 && curFp >= 0x100000000ULL && curFp < 0x0000800000000000ULL && (curFp & 0x7ULL) == 0; fi++) {
                         uintptr_t *pair = reinterpret_cast<uintptr_t *>(curFp);
                         uintptr_t nextFp = pair[0];
                         uintptr_t retAddr = pair[1] & 0x0000FFFFFFFFFFFFULL;
@@ -347,6 +514,7 @@ static void *machExceptionLoop(void *) {
                         if (nextFp <= curFp) break;
                         curFp = nextFp;
                     }
+                    pos = appendTrailAndLogs(buf, pos, cap);
                     writeFileRaw(gCrashPath, buf, pos);
                 }
             }
@@ -372,7 +540,7 @@ static void installSignalAndMachHandlers(void) {
         pthread_create(&gExcThread, nullptr, machExceptionLoop, nullptr);
     }
     if (gExcPort != MACH_PORT_NULL) {
-        exception_mask_t mask = EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_BREAKPOINT | EXC_MASK_CRASH;
+        exception_mask_t mask = EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT | EXC_MASK_CRASH;
         task_set_exception_ports(mach_task_self(), mask, gExcPort, EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES, ARM_THREAD_STATE64);
     }
 
@@ -389,27 +557,49 @@ static void installSignalAndMachHandlers(void) {
     sigaction(SIGSYS, &sa, nullptr);
 }
 
+static void rearmMachIfStolen(void) {
+    if (gExcPort == MACH_PORT_NULL) return;
+    exception_mask_t masks[EXC_TYPES_COUNT] = {};
+    mach_msg_type_number_t cnt = EXC_TYPES_COUNT;
+    mach_port_t ports[EXC_TYPES_COUNT] = {};
+    exception_behavior_t behaviors[EXC_TYPES_COUNT] = {};
+    thread_state_flavor_t flavors[EXC_TYPES_COUNT] = {};
+    if (task_get_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, masks, &cnt, ports, behaviors, flavors) == KERN_SUCCESS) {
+        bool ours = false;
+        for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+            if (ports[i] == gExcPort) ours = true;
+            if (ports[i] != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ports[i]);
+        }
+        if (!ours) {
+            installSignalAndMachHandlers();
+        }
+    }
+}
+
 static void cppTerminateHandler(void) {
     if (!gCrashHandling) {
         gCrashHandling = 1;
         refreshImageRanges();
-        char buf[2048];
+        char buf[4096];
         size_t pos = 0;
         const size_t cap = sizeof(buf);
         buf[0] = '\0';
-        pos = appendStr(buf, pos, cap, "C++ std::terminate\nBreadcrumb: ");
+        pos = appendStr(buf, pos, cap, "C++ std::terminate\n");
+        pos = appendThreadName(buf, pos, cap, pthread_self());
+        pos = appendStr(buf, pos, cap, "Breadcrumb: ");
         pos = appendStr(buf, pos, cap, gBreadcrumb);
+        pos = appendStr(buf, pos, cap, "\nLastExec: ");
+        pos = appendStr(buf, pos, cap, gLastExec);
+        pos = appendStr(buf, pos, cap, "\nModMenuBase: ");
+        pos = appendHex(buf, pos, cap, gModMenuBase);
+        pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
+        pos = appendHex(buf, pos, cap, gRobloxLibBase);
         pos = appendStr(buf, pos, cap, "\n");
-        writeFileRaw(gCrashPath, buf, pos);
-        void *frames[20] = {};
-        int fcnt = backtrace(frames, 20);
-        for (int i = 0; i < fcnt; i++) {
-            pos = appendStr(buf, pos, cap, "  #");
-            pos = appendDec(buf, pos, cap, i);
-            pos = appendStr(buf, pos, cap, " ");
-            pos = appendAddrWithImage(buf, pos, cap, reinterpret_cast<uintptr_t>(frames[i]));
-            pos = appendStr(buf, pos, cap, "\n");
-        }
+        pos = appendMemoryAndUptime(buf, pos, cap);
+        void *frames[24] = {};
+        int fcnt = backtrace(frames, 24);
+        pos = appendBacktraceFrames(buf, pos, cap, frames, fcnt);
+        pos = appendTrailAndLogs(buf, pos, cap);
         writeFileRaw(gCrashPath, buf, pos);
     }
     abort();
@@ -417,24 +607,46 @@ static void cppTerminateHandler(void) {
 
 static void atExitHandler(void) {
     if (!gCrashHandling && gInForeground) {
-        char buf[512];
+        refreshImageRanges();
+        char buf[3072];
         size_t pos = 0;
-        pos = appendStr(buf, pos, sizeof(buf), "Process exit() in foreground\nBreadcrumb: ");
-        pos = appendStr(buf, pos, sizeof(buf), gBreadcrumb);
-        pos = appendStr(buf, pos, sizeof(buf), "\nModMenuBase: ");
-        pos = appendHex(buf, pos, sizeof(buf), gModMenuBase);
-        pos = appendStr(buf, pos, sizeof(buf), "\nRobloxLibBase: ");
-        pos = appendHex(buf, pos, sizeof(buf), gRobloxLibBase);
-        pos = appendStr(buf, pos, sizeof(buf), "\n");
+        const size_t cap = sizeof(buf);
+        pos = appendStr(buf, pos, cap, "Process exit() in foreground\n");
+        pos = appendThreadName(buf, pos, cap, pthread_self());
+        pos = appendStr(buf, pos, cap, "Breadcrumb: ");
+        pos = appendStr(buf, pos, cap, gBreadcrumb);
+        pos = appendStr(buf, pos, cap, "\nLastExec: ");
+        pos = appendStr(buf, pos, cap, gLastExec);
+        pos = appendStr(buf, pos, cap, "\nModMenuBase: ");
+        pos = appendHex(buf, pos, cap, gModMenuBase);
+        pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
+        pos = appendHex(buf, pos, cap, gRobloxLibBase);
+        pos = appendStr(buf, pos, cap, "\n");
+        pos = appendMemoryAndUptime(buf, pos, cap);
+        void *frames[24] = {};
+        int fcnt = backtrace(frames, 24);
+        pos = appendBacktraceFrames(buf, pos, cap, frames, fcnt);
+        pos = appendTrailAndLogs(buf, pos, cap);
         writeFileRaw(gCrashPath, buf, pos);
     }
 }
 
 static void uncaughtExceptionHandler(NSException *exception) {
-    NSString *report = [NSString stringWithFormat:@"ObjC Exception: %@\nReason: %@\nBreadcrumb: %s\nStack:\n%@",
+    refreshImageRanges();
+    char extra[2048];
+    size_t pos = 0;
+    const size_t cap = sizeof(extra);
+    extra[0] = '\0';
+    pos = appendMemoryAndUptime(extra, pos, cap);
+    pos = appendTrailAndLogs(extra, pos, cap);
+    NSString *report = [NSString stringWithFormat:@"ObjC Exception: %@\nReason: %@\nBreadcrumb: %s\nLastExec: %s\nModMenuBase: 0x%llx\nRobloxLibBase: 0x%llx\n%sStack:\n%@",
                         exception.name ?: @"unknown",
                         exception.reason ?: @"none",
                         gBreadcrumb,
+                        gLastExec,
+                        static_cast<unsigned long long>(gModMenuBase),
+                        static_cast<unsigned long long>(gRobloxLibBase),
+                        extra,
                         [[exception callStackSymbols] componentsJoinedByString:@"\n"] ?: @""];
     if (gCrashPath[0] != '\0') {
         NSString *path = [NSString stringWithUTF8String:gCrashPath];
@@ -468,7 +680,7 @@ static UIViewController *findTopViewController(void) {
     return vc;
 }
 
-static void sendCrashReportToWebhook(NSString *report) {
+static void postWebhookWithAvatar(NSString *report, NSString *username, NSString *displayName, int64_t userId, NSString *avatarUrl) {
     NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1582761968518041620/mSHWY1EJbN1DyORdH5xnlyLkuXTzoIbHj4FtuRd3PJ6pPkbLJJ0sLfBja7LZ-6kRw7Ld"];
     if (!url || report.length == 0) {
         return;
@@ -477,16 +689,35 @@ static void sendCrashReportToWebhook(NSString *report) {
     NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
-    NSDictionary *embed = @{
+    NSMutableArray *fields = [NSMutableArray arrayWithObjects:
+        @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
+        @{@"name": @"Version", @"value": ver, @"inline": @YES},
+        @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
+        nil];
+    NSMutableDictionary *embed = [NSMutableDictionary dictionaryWithDictionary:@{
         @"title": @"Aetheric Crash Report",
         @"description": desc,
         @"color": @(0xEF4444),
-        @"fields": @[
-            @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
-            @{@"name": @"Version", @"value": ver, @"inline": @YES},
-            @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES}
-        ]
-    };
+        @"fields": fields
+    }];
+    if (userId > 0 || username.length > 0) {
+        NSString *profUrl = userId > 0 ? [NSString stringWithFormat:@"https://www.roblox.com/users/%lld/profile", userId] : nil;
+        NSString *label = (displayName.length > 0 && username.length > 0 && ![displayName isEqualToString:username])
+            ? [NSString stringWithFormat:@"%@ (@%@)", displayName, username]
+            : (username.length > 0 ? [NSString stringWithFormat:@"@%@", username] : [NSString stringWithFormat:@"User %lld", userId]);
+        NSMutableDictionary *author = [NSMutableDictionary dictionaryWithObject:label forKey:@"name"];
+        if (profUrl.length > 0) {
+            author[@"url"] = profUrl;
+            [fields insertObject:@{@"name": @"Roblox Account", @"value": [NSString stringWithFormat:@"[%@](%@)", label, profUrl], @"inline": @NO} atIndex:0];
+        } else {
+            [fields insertObject:@{@"name": @"Roblox Account", @"value": label, @"inline": @NO} atIndex:0];
+        }
+        if (avatarUrl.length > 0) {
+            author[@"icon_url"] = avatarUrl;
+            embed[@"thumbnail"] = @{@"url": avatarUrl};
+        }
+        embed[@"author"] = author;
+    }
     NSDictionary *payload = @{@"embeds": @[embed]};
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) {
@@ -505,6 +736,45 @@ static void sendCrashReportToWebhook(NSString *report) {
     }] resume];
 }
 
+static void sendCrashReportToWebhook(NSString *report) {
+    if (report.length == 0) {
+        return;
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *username = [ud stringForKey:@"aetheric-roblox-username"] ?: @"";
+    NSString *displayName = [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"";
+    int64_t userId = [[ud objectForKey:@"aetheric-roblox-userid"] longLongValue];
+    if (userId <= 0) {
+        postWebhookWithAvatar(report, username, displayName, userId, nil);
+        return;
+    }
+    NSURL *thumbUrl = [NSURL URLWithString:[NSString stringWithFormat:@"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%lld&size=150x150&format=Png&isCircular=false", userId]];
+    if (!thumbUrl) {
+        postWebhookWithAvatar(report, username, displayName, userId, nil);
+        return;
+    }
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 5.0;
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+    [[sess dataTaskWithURL:thumbUrl completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
+        NSString *avatarUrl = nil;
+        if (!error && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSArray *arr = obj[@"data"];
+                if ([arr isKindOfClass:[NSArray class]] && arr.count > 0 && [arr[0] isKindOfClass:[NSDictionary class]]) {
+                    NSString *u = arr[0][@"imageUrl"];
+                    if ([u isKindOfClass:[NSString class]] && u.length > 0) {
+                        avatarUrl = u;
+                    }
+                }
+            }
+        }
+        postWebhookWithAvatar(report, username, displayName, userId, avatarUrl);
+    }] resume];
+}
+
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     UIViewController *vc = findTopViewController();
     if (!vc) {
@@ -516,7 +786,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
 
-    NSString *preview = report.length > 900 ? [[report substringToIndex:900] stringByAppendingString:@"\n..."] : report;
+    NSString *preview = report.length > 1100 ? [[report substringToIndex:1100] stringByAppendingString:@"\n..."] : report;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Aetheric Crash Detected"
                                                                    message:preview
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -538,6 +808,8 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
 + (void)install {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        gStartNs = nowNs();
+        gLastStageNs = gStartNs;
         NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *dir = docs.firstObject ?: NSTemporaryDirectory();
         NSString *path = [dir stringByAppendingPathComponent:@"aetheric_last_crash.txt"];
@@ -585,9 +857,36 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
     strlcpy(gBreadcrumb, tag, sizeof(gBreadcrumb));
-    if (strcmp(tag, "whsj:register_env") != 0 && strcmp(tag, "whsj:pump_frame") != 0 && strcmp(tag, "whsj:idle") != 0) {
-        writeStageFile(tag);
+    if (strcmp(tag, "whsj:register_env") == 0 || strcmp(tag, "whsj:pump_frame") == 0) {
+        return;
     }
+    if (strcmp(tag, "whsj:idle") == 0) {
+        uint32_t cnt = ++gIdlePumpsSinceStage;
+        if (cnt <= 10u || (cnt % 60u) == 0u) {
+            rearmMachIfStolen();
+        }
+        if (gHasExecuted && (cnt == 1u || cnt == 5u || cnt == 30u || cnt == 60u || cnt == 90u || cnt == 120u)) {
+            writeStageFile("whsj:post_exec");
+        }
+        return;
+    }
+    if (strcmp(tag, "execute:done") == 0) {
+        gHasExecuted = true;
+    }
+    uint64_t now = nowNs();
+    gLastStageNs = now;
+    gIdlePumpsSinceStage = 0;
+    uint64_t ms = gStartNs ? (now - gStartNs) / 1000000ULL : 0;
+    char entry[112];
+    size_t epos = 0;
+    epos = appendStr(entry, epos, sizeof(entry), "+");
+    epos = appendU64(entry, epos, sizeof(entry), ms);
+    epos = appendStr(entry, epos, sizeof(entry), "ms ");
+    epos = appendStr(entry, epos, sizeof(entry), tag);
+    strlcpy(gTrail[gTrailHead], entry, sizeof(gTrail[0]));
+    gTrailHead = (gTrailHead + 1) % kMaxTrail;
+    if (gTrailCount < kMaxTrail) gTrailCount++;
+    writeStageFile(tag);
 }
 
 + (void)setLastExec:(NSString *)source {
@@ -596,10 +895,36 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
     NSString *oneLine = [[source stringByReplacingOccurrencesOfString:@"\r" withString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    if (oneLine.length > 80) {
-        oneLine = [oneLine substringToIndex:80];
+    if (oneLine.length > 120) {
+        oneLine = [oneLine substringToIndex:120];
     }
     strlcpy(gLastExec, oneLine.UTF8String ?: "utf8_err", sizeof(gLastExec));
+}
+
++ (void)recordLog:(NSString *)line {
+    if (!line || line.length == 0) {
+        return;
+    }
+    NSString *clean = [[line stringByReplacingOccurrencesOfString:@"\r" withString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    if (clean.length > 180) {
+        clean = [clean substringToIndex:180];
+    }
+    strlcpy(gRecentLogs[gLogHead], clean.UTF8String ?: "", sizeof(gRecentLogs[0]));
+    gLogHead = (gLogHead + 1) % kMaxLogs;
+    if (gLogCount < kMaxLogs) gLogCount++;
+}
+
++ (void)setRobloxAccount:(nullable NSString *)username displayName:(nullable NSString *)displayName userId:(int64_t)userId {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (username.length > 0) {
+        [ud setObject:username forKey:@"aetheric-roblox-username"];
+    }
+    if (displayName.length > 0) {
+        [ud setObject:displayName forKey:@"aetheric-roblox-displayname"];
+    }
+    if (userId > 0) {
+        [ud setObject:@(userId) forKey:@"aetheric-roblox-userid"];
+    }
 }
 
 + (void)presentPendingCrashAlertIfNeeded {

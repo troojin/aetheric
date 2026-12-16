@@ -1,5 +1,7 @@
 #include "runtime/env/API.h"
 #include "runtime/env/Internal.h"
+#import "crash/CrashReporter.h"
+#import "ui/MenuView.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
@@ -765,6 +767,7 @@ static int l_hookmetamethod(lua_State *L) {
 }
 
 static int l_loadstring(lua_State *L) {
+    [AethericCrashReporter setBreadcrumb:"lua:loadstring"];
     size_t len = 0;
     const char *src = gEnvLua.tolstring(L, 1, &len);
     if (!src) {
@@ -775,6 +778,10 @@ static int l_loadstring(lua_State *L) {
         chunk = gEnvLua.tolstring(L, 2, nullptr);
     }
     if (gEnvLua.compile_and_load(L, src, len, chunk) != 0) {
+        const char *err = gEnvLua.tolstring(L, -1, nullptr);
+        if (err) {
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: loadstring failed (%s)", err]];
+        }
         gEnvLua.pushnil(L);
         gEnvLua.insert(L, -2);
         return 2;

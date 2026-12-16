@@ -286,9 +286,9 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
         uint8_t *stoppedPtr;
         uint64_t savedThresh;
         uint8_t savedStopped;
-        explicit ScopedGCPause(uint8_t *g)
-            : threshPtr(g ? reinterpret_cast<uint64_t *>(g + 0x30) : nullptr),
-              stoppedPtr(g ? (g + 0x59) : nullptr),
+        explicit ScopedGCPause(uint8_t *g, const VersionOffsets *offsets)
+            : threshPtr((g && offsets) ? reinterpret_cast<uint64_t *>(g + offsets->globalGcThreshold) : nullptr),
+              stoppedPtr((g && offsets) ? (g + offsets->globalGcStopped) : nullptr),
               savedThresh(0),
               savedStopped(0) {
             if (threshPtr) {
@@ -308,7 +308,7 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                 *threshPtr = savedThresh;
             }
         }
-    } gcPause(gPtr);
+    } gcPause(gPtr, off);
 
     uint32_t stringCount = 0;
     if (!readVarInt(stringCount)) {
@@ -348,7 +348,7 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
         return 1;
     }
 
-    uint8_t memcat = *reinterpret_cast<const uint8_t *>(reinterpret_cast<const uint8_t *>(L) + 4);
+    uint8_t memcat = *reinterpret_cast<const uint8_t *>(reinterpret_cast<const uint8_t *>(L) + off->luaStateActivememcat);
     void *env = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(L) + off->luaStateGt);
     const char *cname = (chunkname && chunkname[0]) ? chunkname : "=Aetheric";
     void *sourceTs = gAPI.luaSNewLstr(L, cname, strlen(cname));
@@ -383,11 +383,11 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
             outError = "truncated proto flags";
             return 1;
         }
-        p[3] = maxstacksize;
+        p[off->protoMaxstacksize] = maxstacksize;
         p[off->protoNumparams] = numparams;
         p[off->protoNups] = nups;
         p[off->protoIsVararg] = isvararg;
-        p[6] = flags;
+        p[off->protoFlags] = flags;
 
         if (typesVersion >= 1) {
             uint32_t typeInfoLen = 0;
@@ -517,9 +517,6 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                     if (pid < protos.size()) {
                         uint8_t nups = protos[pid][off->protoNups];
                         uint8_t *subCl = reinterpret_cast<uint8_t *>(gAPI.luaFNewLclosure(L, static_cast<int>(nups), env, protos[pid]));
-                        if (subCl) {
-                            subCl[5] = nups != 0 ? 1 : 0;
-                        }
                         tv->value = reinterpret_cast<uint64_t>(subCl);
                         tv->tt = AETHERIC_LUA_TFUNCTION;
                     }
@@ -637,8 +634,8 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                         absLines[ai] = lastLine;
                     }
                     *reinterpret_cast<void **>(p + off->protoLineinfo) = lineBytes;
-                    *reinterpret_cast<void **>(p + 8) = absLines;
-                    *reinterpret_cast<uint32_t *>(p + 0xa0) = totalBytes;
+                    *reinterpret_cast<void **>(p + off->protoAbslineinfo) = absLines;
+                    *reinterpret_cast<uint32_t *>(p + off->protoSizeLineinfo) = totalBytes;
                 }
             }
         }
@@ -704,7 +701,7 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
 }
 
 static int bridgeLoadCompiled(lua_State *L, const char *cname, const std::string &bytecode, std::string &outError) {
-    if (bytecode.size() < 0x100) {
+    if (bytecode.size() < 0x100 && gAPI.luauLoad) {
         int st = gAPI.luauLoad(L, cname, bytecode.data(), bytecode.size(), 0);
         if (st == 0) {
             gAPI.setProtoCaps(L, -1, &kFullCapabilities);
@@ -713,7 +710,9 @@ static int bridgeLoadCompiled(lua_State *L, const char *cname, const std::string
         size_t errLen = 0;
         const char *errMsg = gAPI.luaToLString ? gAPI.luaToLString(L, -1, &errLen) : nullptr;
         outError = (errMsg && errLen) ? std::string(errMsg, errLen) : "load error";
-        return st;
+        if (gAPI.luaSetTop) {
+            gAPI.luaSetTop(L, -2);
+        }
     }
     int st = bridgeDeserializeBytecode(L, cname, bytecode, outError);
     if (st != 0) {
@@ -787,6 +786,23 @@ static void bridgeSetCapabilities(lua_State *L, uint64_t caps) {
         return;
     }
     *reinterpret_cast<uint64_t *>(extra + gAPI.off->extraCapabilities) = caps;
+}
+
+static void bridgeSetProtoCaps(lua_State *L, int idx, const uint64_t *capsPtr) {
+    if (!L || !capsPtr || !gAPI.off || !gAPI.off->setProtoCapabilities || !gEnvAPI.toobject) {
+        return;
+    }
+    auto *tv = reinterpret_cast<const BridgeTValue *>(gEnvAPI.toobject(L, idx));
+    if (!tv || tv->tt != AETHERIC_LUA_TFUNCTION || !tv->value) {
+        return;
+    }
+    const uint8_t *cl = reinterpret_cast<const uint8_t *>(tv->value);
+    if (*reinterpret_cast<const uint8_t *>(cl + gAPI.off->closureIsC) != 0) {
+        return;
+    }
+    uintptr_t fn = static_cast<uintptr_t>(gAPI.slide) + gAPI.off->setProtoCapabilities;
+    const uint64_t *stableCaps = (*capsPtr == kFullCapabilities) ? &kFullCapabilities : capsPtr;
+    reinterpret_cast<FnSetProtoCaps>(fn)(L, idx, stableCaps);
 }
 
 static void bridgeLogMessage(const char *msg) {
@@ -889,7 +905,7 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     gEnvAPI.newCclosure = reinterpret_cast<decltype(gEnvAPI.newCclosure)>(at(off->luaFNewCclosure));
     gEnvAPI.copyProto = reinterpret_cast<decltype(gEnvAPI.copyProto)>(at(off->luaFCopyProto));
     gEnvAPI.newLstr = reinterpret_cast<decltype(gEnvAPI.newLstr)>(at(off->luaSNewLstr));
-    gEnvAPI.set_proto_caps = reinterpret_cast<decltype(gEnvAPI.set_proto_caps)>(at(off->setProtoCapabilities));
+    gEnvAPI.set_proto_caps = bridgeSetProtoCaps;
     gEnvAPI.compile_and_load = bridgeCompileAndLoad;
     gEnvAPI.task_spawn = reinterpret_cast<decltype(gEnvAPI.task_spawn)>(at(off->taskSpawn));
     gEnvAPI.sandbox_thread = reinterpret_cast<decltype(gEnvAPI.sandbox_thread)>(at(off->sandboxThread));
@@ -957,7 +973,7 @@ static bool resolveRobloxLib() {
     gAPI.luaGetThreadData      = reinterpret_cast<FnLuaGetThreadData>(at(off->luaGetThreadData));
     gAPI.luauLoad              = reinterpret_cast<FnLuauLoad>(at(off->luauLoad));
     gAPI.opcodeTable           = reinterpret_cast<const uint8_t *>(at(off->opcodeTable));
-    gAPI.setProtoCaps          = reinterpret_cast<FnSetProtoCaps>(at(off->setProtoCapabilities));
+    gAPI.setProtoCaps          = off->setProtoCapabilities ? bridgeSetProtoCaps : nullptr;
     gAPI.spawnCFunction        = reinterpret_cast<FnSpawnCFunction>(at(off->spawnCFunction));
     gAPI.sandboxThread         = reinterpret_cast<FnSandboxThread>(at(off->sandboxThread));
     gAPI.taskSpawn             = reinterpret_cast<FnTaskSpawn>(at(off->taskSpawn));
@@ -1295,46 +1311,18 @@ static NSString *luaLongBracketEncode(NSString *text) {
 }
 
 static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError) {
-    if (!source || source.length == 0) {
-        return source;
-    }
-    NSString *trimmed = [source stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *standalonePat = @"^loadstring\\s*\\(\\s*(?:game\\s*:\\s*HttpGet(?:Async)?|game\\s*\\.\\s*HttpGet(?:Async)?\\(\\s*game\\s*,|httpget)\\s*(?:\\(\\s*)?[\"'](https?://[^\"']+)[\"']\\s*(?:,\\s*(?:true|false))?\\s*\\)\\s*\\)\\s*(?:\\(\\s*\\))?\\s*;?\\s*$";
-    NSRegularExpression *standaloneRx = [NSRegularExpression regularExpressionWithPattern:standalonePat options:NSRegularExpressionCaseInsensitive error:nil];
-    NSTextCheckingResult *standaloneMatch = standaloneRx ? [standaloneRx firstMatchInString:trimmed options:0 range:NSMakeRange(0, trimmed.length)] : nil;
-    if (standaloneMatch && standaloneMatch.numberOfRanges >= 2) {
-        NSString *url = [trimmed substringWithRange:[standaloneMatch rangeAtIndex:1]];
-        [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Fetching %@", url]];
-        AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:nil body:nil];
-        if (!resp.success || !resp.body) {
-            if (outError) {
-                *outError = [NSString stringWithFormat:@"HTTP fetch failed (status %ld)", (long)resp.statusCode];
-            }
-            return nil;
+    NSString *current = source;
+    for (int depth = 0; depth < 3; depth++) {
+        if (!current || current.length == 0) {
+            return current;
         }
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Loaded %lu bytes from URL", (unsigned long)resp.body.length]];
-        return resp.body;
-    }
-
-    NSString *callPat = @"(?:game\\s*:\\s*HttpGet(?:Async)?\\s*\\(\\s*|game\\s*\\.\\s*HttpGet(?:Async)?\\s*\\(\\s*game\\s*,\\s*|httpget\\s*\\(\\s*)[\"'](https?://[^\"']+)[\"']\\s*(?:,\\s*(?:true|false)\\s*)?\\)";
-    NSRegularExpression *callRx = [NSRegularExpression regularExpressionWithPattern:callPat options:NSRegularExpressionCaseInsensitive error:nil];
-    NSArray<NSTextCheckingResult *> *matches = callRx ? [callRx matchesInString:source options:0 range:NSMakeRange(0, source.length)] : nil;
-    if (!matches || matches.count == 0) {
-        return source;
-    }
-
-    NSMutableDictionary<NSString *, NSString *> *cache = [NSMutableDictionary dictionary];
-    NSMutableString *rewritten = [source mutableCopy];
-    [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
-    for (NSInteger idx = static_cast<NSInteger>(matches.count) - 1; idx >= 0; idx--) {
-        NSTextCheckingResult *m = matches[static_cast<NSUInteger>(idx)];
-        if (m.numberOfRanges < 2) {
-            continue;
-        }
-        NSString *url = [source substringWithRange:[m rangeAtIndex:1]];
-        NSString *body = cache[url];
-        if (!body) {
+        NSString *trimmed = [current stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *standalonePat = @"^loadstring\\s*\\(\\s*(?:game\\s*:\\s*HttpGet(?:Async)?|game\\s*\\.\\s*HttpGet(?:Async)?\\(\\s*game\\s*,|httpget)\\s*(?:\\(\\s*)?[\"'](https?://[^\"']+)[\"']\\s*(?:,\\s*(?:true|false))?\\s*\\)\\s*\\)\\s*(?:\\(\\s*\\))?\\s*;?\\s*$";
+        NSRegularExpression *standaloneRx = [NSRegularExpression regularExpressionWithPattern:standalonePat options:NSRegularExpressionCaseInsensitive error:nil];
+        NSTextCheckingResult *standaloneMatch = standaloneRx ? [standaloneRx firstMatchInString:trimmed options:0 range:NSMakeRange(0, trimmed.length)] : nil;
+        if (standaloneMatch && standaloneMatch.numberOfRanges >= 2) {
+            NSString *url = [trimmed substringWithRange:[standaloneMatch rangeAtIndex:1]];
+            [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
             [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Fetching %@", url]];
             AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:nil body:nil];
             if (!resp.success || !resp.body) {
@@ -1343,12 +1331,45 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
                 }
                 return nil;
             }
-            body = resp.body;
-            cache[url] = body;
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Loaded %lu bytes from URL", (unsigned long)resp.body.length]];
+            current = resp.body;
+            continue;
         }
-        [rewritten replaceCharactersInRange:m.range withString:luaLongBracketEncode(body)];
+
+        NSString *callPat = @"(?:game\\s*:\\s*HttpGet(?:Async)?\\s*\\(\\s*|game\\s*\\.\\s*HttpGet(?:Async)?\\s*\\(\\s*game\\s*,\\s*|httpget\\s*\\(\\s*)[\"'](https?://[^\"']+)[\"']\\s*(?:,\\s*(?:true|false)\\s*)?\\)";
+        NSRegularExpression *callRx = [NSRegularExpression regularExpressionWithPattern:callPat options:NSRegularExpressionCaseInsensitive error:nil];
+        NSArray<NSTextCheckingResult *> *matches = callRx ? [callRx matchesInString:current options:0 range:NSMakeRange(0, current.length)] : nil;
+        if (!matches || matches.count == 0) {
+            return current;
+        }
+
+        NSMutableDictionary<NSString *, NSString *> *cache = [NSMutableDictionary dictionary];
+        NSMutableString *rewritten = [current mutableCopy];
+        [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
+        for (NSInteger idx = static_cast<NSInteger>(matches.count) - 1; idx >= 0; idx--) {
+            NSTextCheckingResult *m = matches[static_cast<NSUInteger>(idx)];
+            if (m.numberOfRanges < 2) {
+                continue;
+            }
+            NSString *url = [current substringWithRange:[m rangeAtIndex:1]];
+            NSString *body = cache[url];
+            if (!body) {
+                [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Fetching %@", url]];
+                AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:nil body:nil];
+                if (!resp.success || !resp.body) {
+                    if (outError) {
+                        *outError = [NSString stringWithFormat:@"HTTP fetch failed (status %ld)", (long)resp.statusCode];
+                    }
+                    return nil;
+                }
+                body = resp.body;
+                cache[url] = body;
+            }
+            [rewritten replaceCharactersInRange:m.range withString:luaLongBracketEncode(body)];
+        }
+        return rewritten;
     }
-    return rewritten;
+    return current;
 }
 
 static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource) {
@@ -1396,6 +1417,14 @@ static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource)
 
     [AethericCrashReporter setBreadcrumb:"execute:attach_env"];
     AethericAttachThreadEnv(co);
+    if (gEnvAPI.getfield && gEnvAPI.type && gEnvAPI.settop) {
+        gEnvAPI.getfield(co, AETHERIC_LUA_GLOBALSINDEX, "getgenv");
+        int ggType = gEnvAPI.type(co, -1);
+        gEnvAPI.settop(co, -2);
+        if (ggType != AETHERIC_LUA_TFUNCTION) {
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Warn: co getgenv type=%d", ggType]];
+        }
+    }
 
     [AethericCrashReporter setBreadcrumb:"execute:load"];
     std::string loadErr;
@@ -1410,6 +1439,7 @@ static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource)
         return;
     }
 
+    [AethericCrashReporter rearm];
     [AethericCrashReporter setBreadcrumb:"execute:spawn"];
     gAPI.setProtoCaps(co, -1, &kFullCapabilities);
     if (gAPI.taskSpawn) {

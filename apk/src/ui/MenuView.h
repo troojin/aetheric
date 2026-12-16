@@ -13,6 +13,8 @@ public:
     static void toggleMenu();
     static void unloadMenu();
     static void appendLog(const std::string &line);
+    static void appendRobloxLog(const std::string &line);
+    static void showPendingCrashAlert(const std::string &report);
     static void showToast(const std::string &message);
     static void setOnRunScript(std::function<void(const std::string &)> handler);
     static std::string getClipboardText();

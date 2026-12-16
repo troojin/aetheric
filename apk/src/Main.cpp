@@ -40,6 +40,9 @@ void *initThread(void *arg) {
     installAndroidHooks();
     AethericMenu::configure();
     ModMenuManager::setup();
+    if (!pending.empty()) {
+        ModMenuManager::showPendingCrashAlert(pending);
+    }
     return nullptr;
 }
 

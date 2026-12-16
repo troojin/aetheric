@@ -1,4 +1,5 @@
 #import "ui/MenuView.h"
+#import "crash/CrashReporter.h"
 #import "ui/AethericIconData.h"
 #import "ui/StarfieldData.h"
 #import "fs/VirtualFS.h"
@@ -3500,6 +3501,7 @@ static void (^_onRunHandler)(NSString *) = nil;
         [fullBuf addObject:fullLine];
         if (fullBuf.count > 400) [fullBuf removeObjectAtIndex:0];
     }
+    [AethericCrashReporter recordLog:fullLine];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (_menuVC) [_menuVC refreshLogsView];
     });
