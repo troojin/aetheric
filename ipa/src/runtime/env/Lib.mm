@@ -809,13 +809,19 @@ static int l_request(lua_State *L) {
     }
     NSString *urlStr = [[NSString alloc] initWithBytes:urlC length:urlLen encoding:NSUTF8StringEncoding];
     gEnvLua.settop(L, -2);
+    if (!urlStr) {
+        return envRaiseError(L, "request invalid Url encoding");
+    }
 
     NSString *method = @"GET";
     gEnvLua.getfield(L, 1, "Method");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
         const char *mC = gEnvLua.tolstring(L, -1, nullptr);
         if (mC) {
-            method = [NSString stringWithUTF8String:mC];
+            NSString *parsed = [NSString stringWithUTF8String:mC];
+            if (parsed) {
+                method = parsed;
+            }
         }
     }
     gEnvLua.settop(L, -2);
@@ -828,10 +834,15 @@ static int l_request(lua_State *L) {
         gEnvLua.pushnil(L);
         while (gEnvLua.next(L, hIdx) != 0) {
             if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-                const char *k = gEnvLua.tolstring(L, -2, nullptr);
-                const char *v = gEnvLua.tolstring(L, -1, nullptr);
+                size_t kLen = 0, vLen = 0;
+                const char *k = gEnvLua.tolstring(L, -2, &kLen);
+                const char *v = gEnvLua.tolstring(L, -1, &vLen);
                 if (k && v) {
-                    headers[[NSString stringWithUTF8String:k]] = [NSString stringWithUTF8String:v];
+                    NSString *hk = [[NSString alloc] initWithBytes:k length:kLen encoding:NSUTF8StringEncoding];
+                    NSString *hv = [[NSString alloc] initWithBytes:v length:vLen encoding:NSUTF8StringEncoding];
+                    if (hk && hv) {
+                        headers[hk] = hv;
+                    }
                 }
             }
             gEnvLua.settop(L, -2);
@@ -859,15 +870,22 @@ static int l_request(lua_State *L) {
     gEnvLua.setfield(L, resIdx, "StatusCode");
     gEnvLua.pushstring(L, resp.statusMessage.UTF8String ?: "");
     gEnvLua.setfield(L, resIdx, "StatusMessage");
-    gEnvLua.pushstring(L, resp.body.UTF8String ?: "");
+    NSData *respData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
+    if (respData && respData.length > 0) {
+        gEnvLua.pushlstring(L, static_cast<const char *>(respData.bytes), respData.length);
+    } else {
+        gEnvLua.pushstring(L, resp.body.UTF8String ?: "");
+    }
     gEnvLua.setfield(L, resIdx, "Body");
 
     gEnvLua.createtable(L, 0, static_cast<int>(resp.headers.count));
     int rhIdx = gEnvLua.gettop(L);
     for (NSString *k in resp.headers) {
         NSString *v = resp.headers[k];
+        const char *ks = k.UTF8String;
+        if (!ks) continue;
         gEnvLua.pushstring(L, v.UTF8String ?: "");
-        gEnvLua.setfield(L, rhIdx, k.UTF8String ?: "");
+        gEnvLua.setfield(L, rhIdx, ks);
     }
     gEnvLua.setfield(L, resIdx, "Headers");
     return 1;

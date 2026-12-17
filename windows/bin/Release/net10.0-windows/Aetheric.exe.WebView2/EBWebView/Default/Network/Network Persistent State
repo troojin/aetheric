@@ -1,0 +1,1 @@
+{"net":{"http_server_properties":{"servers":[{"anonymization":["HAAAABYAAABodHRwczovL2FldGhlcmljLmxvY2FsAAA=",false,0],"server":"https://cdn.troojin.com","supports_spdy":true},{"anonymization":[3],"server":"https://doh.xfinity.com","supports_spdy":true}],"version":5},"network_qualities":{"CAASABiAgICA+P////8B":"4G"}}}

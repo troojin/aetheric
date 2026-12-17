@@ -1,0 +1,17 @@
+{
+  "version": "1.01",
+  "versionUrl": "https://cdn.aethericed.xyz/version.json",
+  "discord": "https://discord.gg/Aetheric",
+  "docs": "https://docs.aethericed.xyz",
+  "ios": {
+    "directInstall": "#direct-install",
+    "downloadIpa": "https://cdn.troojin.com/aetheric/Aetheric.ipa",
+    "instructions": "https://docs.aethericed.xyz"
+  },
+  "android": {
+    "download": "https://cdn.troojin.com/aetheric/Aetheric.apk"
+  },
+  "windows": {
+    "download": ""
+  }
+}

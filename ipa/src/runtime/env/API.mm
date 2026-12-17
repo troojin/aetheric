@@ -953,11 +953,16 @@ static int l_filtergc(lua_State *L) {
                 gEnvLua.pushnil(L);
                 while (gEnvLua.next(L, valsIdx) != 0) {
                     bool foundVal = false;
-                    AethericTValue *want = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+                    AethericTValue *wantPtr = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+                    AethericTValue wantCopy {};
+                    bool hasWant = (wantPtr != nullptr);
+                    if (hasWant) {
+                        wantCopy = *wantPtr;
+                    }
                     gEnvLua.pushnil(L);
                     while (gEnvLua.next(L, candIdx) != 0) {
                         AethericTValue *got = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-                        if (got && want && got->tt == want->tt && got->value == want->value) {
+                        if (hasWant && got && got->tt == wantCopy.tt && got->value == wantCopy.value) {
                             foundVal = true;
                             gEnvLua.settop(L, -3);
                             break;
@@ -1010,7 +1015,7 @@ static int l_filtergc(lua_State *L) {
                         while (gEnvLua.next(L, constsIdx) != 0) {
                             bool foundC = false;
                             AethericTValue *want = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-                            for (int32_t ci = 0; ci < sizek && k; ci++) {
+                            for (int32_t ci = 0; want && ci < sizek && k; ci++) {
                                 if (k[ci].tt == want->tt && k[ci].value == want->value) {
                                     foundC = true;
                                     break;

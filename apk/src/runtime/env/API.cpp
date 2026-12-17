@@ -955,16 +955,19 @@ static int l_filtergc(lua_State *L) {
                 gEnvLua.pushnil(L);
                 while (gEnvLua.next(L, valsIdx) != 0) {
                     bool foundVal = false;
-                    AethericTValue *want = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-                    gEnvLua.pushnil(L);
-                    while (gEnvLua.next(L, candIdx) != 0) {
-                        AethericTValue *got = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-                        if (got && want && got->tt == want->tt && got->value == want->value) {
-                            foundVal = true;
-                            gEnvLua.settop(L, -3);
-                            break;
+                    AethericTValue *wantPtr = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+                    if (wantPtr) {
+                        AethericTValue wantCopy = *wantPtr;
+                        gEnvLua.pushnil(L);
+                        while (gEnvLua.next(L, candIdx) != 0) {
+                            AethericTValue *got = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+                            if (got && got->tt == wantCopy.tt && got->value == wantCopy.value) {
+                                foundVal = true;
+                                gEnvLua.settop(L, -3);
+                                break;
+                            }
+                            gEnvLua.settop(L, -2);
                         }
-                        gEnvLua.settop(L, -2);
                     }
                     gEnvLua.settop(L, -2);
                     if (!foundVal) {
@@ -1012,10 +1015,12 @@ static int l_filtergc(lua_State *L) {
                         while (gEnvLua.next(L, constsIdx) != 0) {
                             bool foundC = false;
                             AethericTValue *want = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-                            for (int32_t ci = 0; ci < sizek && k; ci++) {
-                                if (k[ci].tt == want->tt && k[ci].value == want->value) {
-                                    foundC = true;
-                                    break;
+                            if (want) {
+                                for (int32_t ci = 0; ci < sizek && k; ci++) {
+                                    if (k[ci].tt == want->tt && k[ci].value == want->value) {
+                                        foundC = true;
+                                        break;
+                                    }
                                 }
                             }
                             gEnvLua.settop(L, -2);

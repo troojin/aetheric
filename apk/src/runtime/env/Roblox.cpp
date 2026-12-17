@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <mutex>
+#include <optional>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,7 +106,7 @@ using FnPushInstance = void (*)(lua_State *L, void **instSharedPtr);
 using FnGetInstancePropsMap = void (*)(PropLookupShared *out, void *inst, void *dummy);
 using FnFindPropertyDescriptor = void **(*)(void *map, const std::string_view *name);
 using FnProtectedStringGet = const std::string *(*)(const void *ps);
-using FnLuaSerializerDecompress = std::string (*)(const char *data, size_t len);
+using FnLuaSerializerDecompress = std::optional<std::string> (*)(const char *data, size_t len);
 using FnFLogLookupBool = bool (*)(void *registry, const std::string *name, void *a2, int a3, void *outPtr, int a5);
 using FnFLogLookupInt = bool (*)(void *registry, const std::string *name, void *a2, int a3, int *outVal, int a5);
 
@@ -1325,9 +1326,13 @@ static int l_firetouchinterest(lua_State *L) {
 
 static bool extractScriptBytecode(lua_State *L, void *inst, std::string &outBc) {
     const auto *off = gEnvLua.offsets;
-    uint8_t *holder = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(inst) + 0xD8);
-    if (holder) {
-        const void *ps = holder + 8;
+    if (!off || !off->instanceReflectionOffset) {
+        (void)L;
+        return false;
+    }
+    uint8_t *holder = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(inst) + off->instanceReflectionOffset);
+    if (reinterpret_cast<uintptr_t>(holder) > 0x10000) {
+        const void *ps = holder + sizeof(void *);
         gRobloxLock.lock();
         auto it = gScriptBytecodeCache.find(ps);
         if (it != gScriptBytecodeCache.end() && !it->second.empty()) {
@@ -1337,15 +1342,18 @@ static bool extractScriptBytecode(lua_State *L, void *inst, std::string &outBc) 
         }
         gRobloxLock.unlock();
 
-        uintptr_t psGetRva = off->protectedStringGet ? off->protectedStringGet : 0x27C2C8C;
-        auto getPs = reinterpret_cast<FnProtectedStringGet>(envAtRva(psGetRva));
-        auto decomp = reinterpret_cast<FnLuaSerializerDecompress>(envAtRva(off->luaSerializerDecompress));
-        if (getPs && decomp) {
-            const std::string *raw = getPs(ps);
-            if (raw && !raw->empty()) {
-                outBc = decomp(raw->data(), raw->size());
-                if (!outBc.empty()) {
-                    return true;
+        const void *detailPtr = *reinterpret_cast<const void *const *>(ps);
+        if (detailPtr && off->protectedStringGet && off->luaSerializerDecompress) {
+            auto getPs = reinterpret_cast<FnProtectedStringGet>(envAtRva(off->protectedStringGet));
+            auto decomp = reinterpret_cast<FnLuaSerializerDecompress>(envAtRva(off->luaSerializerDecompress));
+            if (getPs && decomp) {
+                const std::string *raw = getPs(ps);
+                if (raw && !raw->empty()) {
+                    std::optional<std::string> decompOpt = decomp(raw->data(), raw->size());
+                    if (decompOpt && !decompOpt->empty()) {
+                        outBc = std::move(*decompOpt);
+                        return true;
+                    }
                 }
             }
         }
