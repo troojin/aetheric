@@ -6,3 +6,6 @@ dist/
 third_party/luau/build/
 .theos/
 packages/
+
+node_modules/
+.next/
