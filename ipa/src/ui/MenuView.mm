@@ -2190,8 +2190,6 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
             }
 
             NSString *token = json[@"token"];
-            NSString *userId = json[@"user_id"];
-            NSString *username = json[@"username"];
             if (![token isKindOfClass:[NSString class]] || token.length == 0) {
                 [strongSelf showToast:@"Invalid response"];
                 return;
@@ -2199,10 +2197,39 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
             [ud setObject:token forKey:@"aetheric-auth-token"];
-            if ([userId isKindOfClass:[NSString class]] && userId.length > 0) [ud setObject:userId forKey:@"aetheric-auth-user-id"];
+
+            id rawUserId = json[@"user_id"] ?: (json[@"discord_id"] ?: json[@"id"]);
+            NSString *userId = [rawUserId isKindOfClass:[NSString class]] ? rawUserId : ([rawUserId isKindOfClass:[NSNumber class]] ? [rawUserId stringValue] : nil);
+            if (userId.length > 0) {
+                [ud setObject:userId forKey:@"aetheric-auth-user-id"];
+            }
+            NSString *username = json[@"username"];
             if ([username isKindOfClass:[NSString class]] && username.length > 0) {
                 [ud setObject:username forKey:@"aetheric-auth-username"];
                 [ModMenuManager appendLog:[NSString stringWithFormat:@"Signed in as %@", username]];
+            }
+            NSString *displayName = json[@"global_name"] ?: (json[@"display_name"] ?: (json[@"displayName"] ?: json[@"name"]));
+            if ([displayName isKindOfClass:[NSString class]] && displayName.length > 0) {
+                [ud setObject:displayName forKey:@"aetheric-auth-display-name"];
+            }
+            NSString *avatarUrl = json[@"avatar_url"] ?: json[@"avatarUrl"];
+            NSString *avatarRaw = json[@"avatar"];
+            NSString *resolvedAvatar = nil;
+            if ([avatarUrl isKindOfClass:[NSString class]] && [avatarUrl hasPrefix:@"http"]) {
+                resolvedAvatar = avatarUrl;
+            } else if ([avatarRaw isKindOfClass:[NSString class]] && avatarRaw.length > 0) {
+                if ([avatarRaw hasPrefix:@"http"]) {
+                    resolvedAvatar = avatarRaw;
+                } else if (userId.length > 0) {
+                    NSString *ext = [avatarRaw hasPrefix:@"a_"] ? @"gif" : @"png";
+                    resolvedAvatar = [NSString stringWithFormat:@"https://cdn.discordapp.com/avatars/%@/%@.%@?size=256", userId, avatarRaw, ext];
+                }
+            } else if (userId.length > 0 && userId.longLongValue > 0) {
+                int64_t idx = (userId.longLongValue >> 22) % 6;
+                resolvedAvatar = [NSString stringWithFormat:@"https://cdn.discordapp.com/embed/avatars/%lld.png", idx];
+            }
+            if (resolvedAvatar.length > 0) {
+                [ud setObject:resolvedAvatar forKey:@"aetheric-auth-avatar"];
             }
             [strongSelf.loginCodeField resignFirstResponder];
             [strongSelf finishAuthAndRevealMenu];
@@ -2239,14 +2266,55 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [req setValue:[NSString stringWithFormat:@"Bearer %@", savedToken] forHTTPHeaderField:@"Authorization"];
     __weak ModMenuViewController *weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+        (void)error;
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        NSDictionary *meJson = nil;
+        if (status == 200 && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                meJson = obj;
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             ModMenuViewController *strongSelf = weakSelf;
             if (!strongSelf) return;
             if (status == 401 || status == 403) {
-                [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"aetheric-auth-token"];
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                [ud removeObjectForKey:@"aetheric-auth-token"];
+                [ud removeObjectForKey:@"aetheric-auth-user-id"];
+                [ud removeObjectForKey:@"aetheric-auth-username"];
+                [ud removeObjectForKey:@"aetheric-auth-display-name"];
+                [ud removeObjectForKey:@"aetheric-auth-avatar"];
                 [strongSelf presentLoginCard];
                 return;
+            }
+            if (meJson) {
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                NSDictionary *u = [meJson[@"user"] isKindOfClass:[NSDictionary class]] ? meJson[@"user"] : meJson;
+                id rawId = u[@"user_id"] ?: (u[@"discord_id"] ?: u[@"id"]);
+                NSString *uid = [rawId isKindOfClass:[NSString class]] ? rawId : ([rawId isKindOfClass:[NSNumber class]] ? [rawId stringValue] : nil);
+                if (uid.length > 0) [ud setObject:uid forKey:@"aetheric-auth-user-id"];
+                NSString *uname = u[@"username"];
+                if ([uname isKindOfClass:[NSString class]] && uname.length > 0) [ud setObject:uname forKey:@"aetheric-auth-username"];
+                NSString *dname = u[@"global_name"] ?: (u[@"display_name"] ?: (u[@"displayName"] ?: u[@"name"]));
+                if ([dname isKindOfClass:[NSString class]] && dname.length > 0) [ud setObject:dname forKey:@"aetheric-auth-display-name"];
+                NSString *avUrl = u[@"avatar_url"] ?: u[@"avatarUrl"];
+                NSString *avRaw = u[@"avatar"];
+                NSString *resolvedAv = nil;
+                if ([avUrl isKindOfClass:[NSString class]] && [avUrl hasPrefix:@"http"]) {
+                    resolvedAv = avUrl;
+                } else if ([avRaw isKindOfClass:[NSString class]] && avRaw.length > 0) {
+                    if ([avRaw hasPrefix:@"http"]) {
+                        resolvedAv = avRaw;
+                    } else if (uid.length > 0) {
+                        NSString *ext = [avRaw hasPrefix:@"a_"] ? @"gif" : @"png";
+                        resolvedAv = [NSString stringWithFormat:@"https://cdn.discordapp.com/avatars/%@/%@.%@?size=256", uid, avRaw, ext];
+                    }
+                } else if (uid.length > 0 && uid.longLongValue > 0) {
+                    int64_t idx = (uid.longLongValue >> 22) % 6;
+                    resolvedAv = [NSString stringWithFormat:@"https://cdn.discordapp.com/embed/avatars/%lld.png", idx];
+                }
+                if (resolvedAv.length > 0) [ud setObject:resolvedAv forKey:@"aetheric-auth-avatar"];
             }
             [strongSelf finishAuthAndRevealMenu];
         });
@@ -2502,6 +2570,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [ud removeObjectForKey:@"aetheric-auth-token"];
     [ud removeObjectForKey:@"aetheric-auth-user-id"];
     [ud removeObjectForKey:@"aetheric-auth-username"];
+    [ud removeObjectForKey:@"aetheric-auth-display-name"];
+    [ud removeObjectForKey:@"aetheric-auth-avatar"];
     self.loaderView.hidden = NO;
     self.loaderView.alpha = 1.0;
     self.appContainer.alpha = 0.0;

@@ -680,7 +680,35 @@ static UIViewController *findTopViewController(void) {
     return vc;
 }
 
-static void postWebhookWithAvatar(NSString *report, NSString *username, NSString *displayName, int64_t userId, NSString *avatarUrl) {
+static NSString *resolveDiscordAvatarUrl(NSString *userId, NSString *avatarRaw, NSString *avatarUrl) {
+    if ([avatarUrl isKindOfClass:[NSString class]] && [avatarUrl hasPrefix:@"http"]) {
+        return avatarUrl;
+    }
+    if ([avatarRaw isKindOfClass:[NSString class]] && avatarRaw.length > 0) {
+        if ([avatarRaw hasPrefix:@"http"]) {
+            return avatarRaw;
+        }
+        if (userId.length > 0) {
+            NSString *ext = [avatarRaw hasPrefix:@"a_"] ? @"gif" : @"png";
+            return [NSString stringWithFormat:@"https://cdn.discordapp.com/avatars/%@/%@.%@?size=256", userId, avatarRaw, ext];
+        }
+    }
+    if (userId.length > 0 && userId.longLongValue > 0) {
+        int64_t idx = (userId.longLongValue >> 22) % 6;
+        return [NSString stringWithFormat:@"https://cdn.discordapp.com/embed/avatars/%lld.png", idx];
+    }
+    return nil;
+}
+
+static void postWebhookWithAvatar(NSString *report,
+                                  NSString *username,
+                                  NSString *displayName,
+                                  int64_t userId,
+                                  NSString *avatarUrl,
+                                  NSString *discordUsername,
+                                  NSString *discordDisplayName,
+                                  NSString *discordUserId,
+                                  NSString *discordAvatarUrl) {
     NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1582761968518041620/mSHWY1EJbN1DyORdH5xnlyLkuXTzoIbHj4FtuRd3PJ6pPkbLJJ0sLfBja7LZ-6kRw7Ld"];
     if (!url || report.length == 0) {
         return;
@@ -690,6 +718,7 @@ static void postWebhookWithAvatar(NSString *report, NSString *username, NSString
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
+        @{@"name": @"Aetheric", @"value": @"1.01", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
@@ -718,7 +747,43 @@ static void postWebhookWithAvatar(NSString *report, NSString *username, NSString
         }
         embed[@"author"] = author;
     }
-    NSDictionary *payload = @{@"embeds": @[embed]};
+
+    NSMutableDictionary *discordEmbed = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"title": @"Discord Account",
+        @"color": @(0x5865F2)
+    }];
+    if (discordUsername.length > 0 || discordDisplayName.length > 0 || discordUserId.length > 0) {
+        NSString *dLabel = (discordDisplayName.length > 0 && discordUsername.length > 0 && ![discordDisplayName isEqualToString:discordUsername])
+            ? [NSString stringWithFormat:@"%@ (@%@)", discordDisplayName, discordUsername]
+            : (discordUsername.length > 0 ? [NSString stringWithFormat:@"@%@", discordUsername] : (discordDisplayName.length > 0 ? discordDisplayName : [NSString stringWithFormat:@"User %@", discordUserId]));
+        NSMutableDictionary *dAuthor = [NSMutableDictionary dictionaryWithObject:dLabel forKey:@"name"];
+        if (discordUserId.length > 0) {
+            dAuthor[@"url"] = [NSString stringWithFormat:@"https://discord.com/users/%@", discordUserId];
+        }
+        if (discordAvatarUrl.length > 0) {
+            dAuthor[@"icon_url"] = discordAvatarUrl;
+            discordEmbed[@"thumbnail"] = @{@"url": discordAvatarUrl};
+        }
+        discordEmbed[@"author"] = dAuthor;
+
+        NSMutableArray *dFields = [NSMutableArray array];
+        if (discordDisplayName.length > 0) {
+            [dFields addObject:@{@"name": @"Name", @"value": discordDisplayName, @"inline": @YES}];
+        }
+        if (discordUsername.length > 0) {
+            [dFields addObject:@{@"name": @"Username", @"value": [NSString stringWithFormat:@"@%@", discordUsername], @"inline": @YES}];
+        }
+        if (discordUserId.length > 0) {
+            [dFields addObject:@{@"name": @"Discord ID", @"value": discordUserId, @"inline": @YES}];
+        }
+        if (dFields.count > 0) {
+            discordEmbed[@"fields"] = dFields;
+        }
+    } else {
+        discordEmbed[@"description"] = @"Not signed in";
+    }
+
+    NSDictionary *payload = @{@"embeds": @[embed, discordEmbed]};
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) {
         return;
@@ -744,35 +809,76 @@ static void sendCrashReportToWebhook(NSString *report) {
     NSString *username = [ud stringForKey:@"aetheric-roblox-username"] ?: @"";
     NSString *displayName = [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"";
     int64_t userId = [[ud objectForKey:@"aetheric-roblox-userid"] longLongValue];
-    if (userId <= 0) {
-        postWebhookWithAvatar(report, username, displayName, userId, nil);
-        return;
-    }
-    NSURL *thumbUrl = [NSURL URLWithString:[NSString stringWithFormat:@"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%lld&size=150x150&format=Png&isCircular=false", userId]];
-    if (!thumbUrl) {
-        postWebhookWithAvatar(report, username, displayName, userId, nil);
-        return;
-    }
+
+    __block NSString *discordToken = [ud stringForKey:@"aetheric-auth-token"] ?: @"";
+    __block NSString *discordUsername = [ud stringForKey:@"aetheric-auth-username"] ?: @"";
+    __block NSString *discordDisplayName = [ud stringForKey:@"aetheric-auth-display-name"] ?: @"";
+    __block NSString *discordUserId = [ud stringForKey:@"aetheric-auth-user-id"] ?: @"";
+    __block NSString *discordAvatarUrl = [ud stringForKey:@"aetheric-auth-avatar"] ?: @"";
+    __block NSString *robloxAvatarUrl = nil;
+
+    dispatch_group_t group = dispatch_group_create();
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.timeoutIntervalForRequest = 5.0;
     NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
-    [[sess dataTaskWithURL:thumbUrl completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        (void)response;
-        NSString *avatarUrl = nil;
-        if (!error && data.length > 0) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]]) {
-                NSArray *arr = obj[@"data"];
-                if ([arr isKindOfClass:[NSArray class]] && arr.count > 0 && [arr[0] isKindOfClass:[NSDictionary class]]) {
-                    NSString *u = arr[0][@"imageUrl"];
-                    if ([u isKindOfClass:[NSString class]] && u.length > 0) {
-                        avatarUrl = u;
+
+    if (userId > 0) {
+        NSURL *thumbUrl = [NSURL URLWithString:[NSString stringWithFormat:@"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%lld&size=150x150&format=Png&isCircular=false", userId]];
+        if (thumbUrl) {
+            dispatch_group_enter(group);
+            [[sess dataTaskWithURL:thumbUrl completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                (void)response;
+                if (!error && data.length > 0) {
+                    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([obj isKindOfClass:[NSDictionary class]]) {
+                        NSArray *arr = obj[@"data"];
+                        if ([arr isKindOfClass:[NSArray class]] && arr.count > 0 && [arr[0] isKindOfClass:[NSDictionary class]]) {
+                            NSString *u = arr[0][@"imageUrl"];
+                            if ([u isKindOfClass:[NSString class]] && u.length > 0) {
+                                robloxAvatarUrl = u;
+                            }
+                        }
                     }
                 }
-            }
+                dispatch_group_leave(group);
+            }] resume];
         }
-        postWebhookWithAvatar(report, username, displayName, userId, avatarUrl);
-    }] resume];
+    }
+
+    if (discordToken.length > 0 && (discordUsername.length == 0 || discordDisplayName.length == 0 || discordAvatarUrl.length == 0 || discordUserId.length == 0)) {
+        NSURL *meUrl = [NSURL URLWithString:@"https://api.aethericed.xyz/auth/me"];
+        if (meUrl) {
+            NSMutableURLRequest *meReq = [NSMutableURLRequest requestWithURL:meUrl];
+            meReq.timeoutInterval = 5.0;
+            [meReq setValue:[NSString stringWithFormat:@"Bearer %@", discordToken] forHTTPHeaderField:@"Authorization"];
+            dispatch_group_enter(group);
+            [[sess dataTaskWithRequest:meReq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                if (!error && status == 200 && data.length > 0) {
+                    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([obj isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *u = [obj[@"user"] isKindOfClass:[NSDictionary class]] ? obj[@"user"] : obj;
+                        id rawId = u[@"user_id"] ?: (u[@"discord_id"] ?: u[@"id"]);
+                        NSString *uid = [rawId isKindOfClass:[NSString class]] ? rawId : ([rawId isKindOfClass:[NSNumber class]] ? [rawId stringValue] : nil);
+                        if (uid.length > 0) discordUserId = uid;
+                        NSString *uname = u[@"username"];
+                        if ([uname isKindOfClass:[NSString class]] && uname.length > 0) discordUsername = uname;
+                        NSString *dname = u[@"global_name"] ?: (u[@"display_name"] ?: (u[@"displayName"] ?: u[@"name"]));
+                        if ([dname isKindOfClass:[NSString class]] && dname.length > 0) discordDisplayName = dname;
+                        NSString *resolved = resolveDiscordAvatarUrl(discordUserId, u[@"avatar"], u[@"avatar_url"] ?: u[@"avatarUrl"]);
+                        if (resolved.length > 0) discordAvatarUrl = resolved;
+                    }
+                }
+                dispatch_group_leave(group);
+            }] resume];
+        }
+    } else if (discordAvatarUrl.length == 0 && discordUserId.length > 0) {
+        discordAvatarUrl = resolveDiscordAvatarUrl(discordUserId, nil, nil) ?: @"";
+    }
+
+    dispatch_group_notify(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        postWebhookWithAvatar(report, username, displayName, userId, robloxAvatarUrl, discordUsername, discordDisplayName, discordUserId, discordAvatarUrl);
+    });
 }
 
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
