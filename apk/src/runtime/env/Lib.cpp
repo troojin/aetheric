@@ -798,6 +798,75 @@ int l_getcustomasset(lua_State *L) {
     return 1;
 }
 
+static int l_readGameIds(lua_State *L) {
+    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+    int gType = gEnvLua.type(L, -1);
+    if (gType != AETHERIC_LUA_TUSERDATA && gType != AETHERIC_LUA_TTABLE) {
+        return 0;
+    }
+    int gIdx = gEnvLua.gettop(L);
+    gEnvLua.getfield(L, gIdx, "JobId");
+    gEnvLua.getfield(L, gIdx, "PlaceId");
+    return 2;
+}
+
+static bool hasHeaderCI(const std::map<std::string, std::string> &headers, const char *target) {
+    for (const auto &kv : headers) {
+        size_t i = 0;
+        const std::string &k = kv.first;
+        while (i < k.size() && target[i] != '\0') {
+            if (tolower(static_cast<unsigned char>(k[i])) != tolower(static_cast<unsigned char>(target[i]))) {
+                break;
+            }
+            i++;
+        }
+        if (i == k.size() && target[i] == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void populateDefaultRequestHeaders(lua_State *L, std::map<std::string, std::string> &headers) {
+    if (!hasHeaderCI(headers, "User-Agent")) {
+        headers["User-Agent"] = "Aetheric Android/1.01";
+    }
+    if (!hasHeaderCI(headers, "Aetheric-Fingerprint")) {
+        headers["Aetheric-Fingerprint"] = envPersistentHWID();
+    }
+    if (L && gEnvLua.pushcclosurek && gEnvLua.gettop && gEnvLua.settop) {
+        int savedTop = gEnvLua.gettop(L);
+        gEnvLua.pushcclosurek(L, l_readGameIds, "readGameIds", 0, nullptr);
+        if (envSafePCall(L, 0, 2, 0) == 0 && gEnvLua.gettop(L) >= savedTop + 2) {
+            std::string jobId;
+            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING) {
+                size_t jlen = 0;
+                const char *jc = gEnvLua.tolstring(L, -2, &jlen);
+                if (jc && jlen > 0) {
+                    jobId.assign(jc, jlen);
+                }
+            }
+            int64_t placeId = 0;
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER && gEnvLua.tonumberx) {
+                int isnum = 0;
+                double pnum = gEnvLua.tonumberx(L, -1, &isnum);
+                if (isnum && pnum > 0) {
+                    placeId = static_cast<int64_t>(pnum);
+                }
+            }
+            if (!jobId.empty()) {
+                if (!hasHeaderCI(headers, "Roblox-Game-Id")) {
+                    headers["Roblox-Game-Id"] = jobId;
+                }
+                if (!hasHeaderCI(headers, "Roblox-Session-Id")) {
+                    headers["Roblox-Session-Id"] = "{\"GameId\":\"" + jobId + "\",\"PlaceId\":" + std::to_string(placeId) + "}";
+                }
+            }
+        }
+        gEnvLua.settop(L, savedTop);
+    }
+}
+
 int l_request(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) return envRaiseError(L, "request expects options table");
     gEnvLua.getfield(L, 1, "Url");
@@ -820,7 +889,6 @@ int l_request(lua_State *L) {
     gEnvLua.settop(L, -2);
 
     std::map<std::string, std::string> headers;
-    headers["Aetheric-Fingerprint"] = envPersistentHWID();
     gEnvLua.getfield(L, 1, "Headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
         int hIdx = gEnvLua.gettop(L);
@@ -835,6 +903,7 @@ int l_request(lua_State *L) {
         }
     }
     gEnvLua.settop(L, -2);
+    populateDefaultRequestHeaders(L, headers);
 
     std::string body;
     gEnvLua.getfield(L, 1, "Body");
@@ -856,14 +925,19 @@ int l_request(lua_State *L) {
     gEnvLua.setfield(L, resIdx, "StatusMessage");
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     gEnvLua.setfield(L, resIdx, "Body");
-    gEnvLua.createtable(L, 0, 0);
+    gEnvLua.createtable(L, 0, static_cast<int>(resp.headers.size()));
+    int rhIdx = gEnvLua.gettop(L);
+    for (const auto &kv : resp.headers) {
+        gEnvLua.pushlstring(L, kv.second.data(), kv.second.size());
+        gEnvLua.setfield(L, rhIdx, kv.first.c_str());
+    }
     gEnvLua.setfield(L, resIdx, "Headers");
     return 1;
 }
 
 int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.0.0");
+    gEnvLua.pushstring(L, "1.01");
     return 2;
 }
 
@@ -923,7 +997,9 @@ int envHttpGetImpl(lua_State *L) {
     size_t ulen = 0;
     const char *u = gEnvLua.tolstring(L, 1, &ulen);
     if (!u) return envRaiseError(L, "httpget expects url");
-    AethericHTTPResponse resp = AethericNetworking::performRequest(std::string(u, ulen), "GET", {}, "");
+    std::map<std::string, std::string> headers;
+    populateDefaultRequestHeaders(L, headers);
+    AethericHTTPResponse resp = AethericNetworking::performRequest(std::string(u, ulen), "GET", headers, "");
     if (!resp.success) return envRaiseError(L, "HTTP request failed");
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     return 1;
@@ -934,8 +1010,10 @@ int envHttpPostImpl(lua_State *L) {
     const char *u = gEnvLua.tolstring(L, 1, &ulen);
     const char *b = gEnvLua.tolstring(L, 2, &blen);
     if (!u) return envRaiseError(L, "httppost expects url");
+    std::map<std::string, std::string> headers;
+    populateDefaultRequestHeaders(L, headers);
     AethericHTTPResponse resp = AethericNetworking::performRequest(
-        std::string(u, ulen), "POST", {}, b ? std::string(b, blen) : "");
+        std::string(u, ulen), "POST", headers, b ? std::string(b, blen) : "");
     if (!resp.success) return envRaiseError(L, "HTTP POST failed");
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     return 1;

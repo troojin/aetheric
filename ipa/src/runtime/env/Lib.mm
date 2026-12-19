@@ -793,6 +793,68 @@ static int l_getcustomasset(lua_State *L) {
     return 1;
 }
 
+static int l_readGameIds(lua_State *L) {
+    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+    int gType = gEnvLua.type(L, -1);
+    if (gType != AETHERIC_LUA_TUSERDATA && gType != AETHERIC_LUA_TTABLE) {
+        return 0;
+    }
+    int gIdx = gEnvLua.gettop(L);
+    gEnvLua.getfield(L, gIdx, "JobId");
+    gEnvLua.getfield(L, gIdx, "PlaceId");
+    return 2;
+}
+
+static void populateDefaultRequestHeaders(lua_State *L, NSMutableDictionary<NSString *, NSString *> *headers) {
+    auto hasHeaderCI = [&](NSString *target) -> BOOL {
+        for (NSString *k in headers) {
+            if ([k caseInsensitiveCompare:target] == NSOrderedSame) {
+                return YES;
+            }
+        }
+        return NO;
+    };
+
+    if (!hasHeaderCI(@"User-Agent")) {
+        headers[@"User-Agent"] = @"Aetheric/1.01";
+    }
+    if (!hasHeaderCI(@"Aetheric-Fingerprint")) {
+        headers[@"Aetheric-Fingerprint"] = envPersistentHWID();
+    }
+
+    if (L && gEnvLua.pushcclosurek && gEnvLua.gettop && gEnvLua.settop) {
+        int savedTop = gEnvLua.gettop(L);
+        gEnvLua.pushcclosurek(L, l_readGameIds, "readGameIds", 0, nullptr);
+        if (envSafePCall(L, 0, 2, 0) == 0 && gEnvLua.gettop(L) >= savedTop + 2) {
+            NSString *jobId = nil;
+            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING) {
+                size_t jlen = 0;
+                const char *jc = gEnvLua.tolstring(L, -2, &jlen);
+                if (jc && jlen > 0) {
+                    jobId = [[NSString alloc] initWithBytes:jc length:jlen encoding:NSUTF8StringEncoding];
+                }
+            }
+            int64_t placeId = 0;
+            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER && gEnvLua.tonumberx) {
+                int isnum = 0;
+                double pnum = gEnvLua.tonumberx(L, -1, &isnum);
+                if (isnum && pnum > 0) {
+                    placeId = static_cast<int64_t>(pnum);
+                }
+            }
+            if (jobId.length > 0) {
+                if (!hasHeaderCI(@"Roblox-Game-Id")) {
+                    headers[@"Roblox-Game-Id"] = jobId;
+                }
+                if (!hasHeaderCI(@"Roblox-Session-Id")) {
+                    headers[@"Roblox-Session-Id"] = [NSString stringWithFormat:@"{\"GameId\":\"%@\",\"PlaceId\":%lld}", jobId, placeId];
+                }
+            }
+        }
+        gEnvLua.settop(L, savedTop);
+    }
+}
+
 static int l_request(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) {
         return envRaiseError(L, "request expects an options table");
@@ -827,7 +889,6 @@ static int l_request(lua_State *L) {
     gEnvLua.settop(L, -2);
 
     NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
-    headers[@"Aetheric-Fingerprint"] = envPersistentHWID();
     gEnvLua.getfield(L, 1, "Headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
         int hIdx = gEnvLua.gettop(L);
@@ -849,6 +910,7 @@ static int l_request(lua_State *L) {
         }
     }
     gEnvLua.settop(L, -2);
+    populateDefaultRequestHeaders(L, headers);
 
     NSString *body = nil;
     gEnvLua.getfield(L, 1, "Body");
@@ -899,7 +961,8 @@ static int l_httpget(lua_State *L) {
         return envRaiseError(L, "HttpGet expects a url string");
     }
     NSString *url = [[NSString alloc] initWithBytes:urlC length:len encoding:NSUTF8StringEncoding];
-    NSDictionary<NSString *, NSString *> *headers = @{ @"Aetheric-Fingerprint": envPersistentHWID() };
+    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    populateDefaultRequestHeaders(L, headers);
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:headers body:nil];
     if (!resp.success) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
@@ -938,10 +1001,9 @@ static int l_httppost(lua_State *L) {
             ctype = [[NSString alloc] initWithBytes:cc length:clen encoding:NSUTF8StringEncoding] ?: ctype;
         }
     }
-    NSDictionary<NSString *, NSString *> *headers = @{
-        @"Aetheric-Fingerprint": envPersistentHWID(),
-        @"Content-Type": ctype
-    };
+    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    headers[@"Content-Type"] = ctype;
+    populateDefaultRequestHeaders(L, headers);
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"POST" headers:headers body:bodyStr];
     if (!resp.success) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
