@@ -4,10 +4,12 @@ import {
   Collection,
   Events,
   GatewayIntentBits,
+  Partials,
   REST,
   Routes,
 } from 'discord.js';
 import { BotCommand, commands } from './commands/index.js';
+import { handleReactionVerify, JOIN_ROLE_ID } from './verify.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
@@ -19,7 +21,15 @@ for (const command of commands) {
   commandMap.set(command.data.name, command);
 }
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMessageReactions,
+  ],
+  partials: [Partials.Message, Partials.Channel, Partials.Reaction],
+});
 
 client.once(Events.ClientReady, async (readyClient) => {
   const rest = new REST().setToken(token);
@@ -31,6 +41,22 @@ client.once(Events.ClientReady, async (readyClient) => {
 
 client.on(Events.Error, (error) => {
   console.error('Discord client error:', error);
+});
+
+client.on(Events.GuildMemberAdd, async (member) => {
+  try {
+    await member.roles.add(JOIN_ROLE_ID, 'Joined server');
+  } catch (error) {
+    console.error('Failed to add join role:', error);
+  }
+});
+
+client.on(Events.MessageReactionAdd, async (reaction, user) => {
+  try {
+    await handleReactionVerify(reaction, user);
+  } catch (error) {
+    console.error('Reaction verify error:', error);
+  }
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
