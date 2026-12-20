@@ -8,7 +8,7 @@ import {
 export const JOIN_ROLE_ID = '1583954150121807882';
 export const VERIFIED_ROLE_ID = '1579419900429209751';
 export const VERIFY_EMOJI = '✅';
-export const VERIFY_MESSAGE = 'Click ✅ to verify';
+export const VERIFY_MESSAGE = 'Click me to verify';
 
 export async function handleReactionVerify(
   reaction: MessageReaction | PartialMessageReaction,
