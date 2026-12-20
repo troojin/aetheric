@@ -709,7 +709,7 @@ static void postWebhookWithAvatar(NSString *report,
                                   NSString *discordDisplayName,
                                   NSString *discordUserId,
                                   NSString *discordAvatarUrl) {
-    NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1582761968518041620/mSHWY1EJbN1DyORdH5xnlyLkuXTzoIbHj4FtuRd3PJ6pPkbLJJ0sLfBja7LZ-6kRw7Ld"];
+    NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1584313841540538419/cmaJ_3_v85C7_MSXlf7OZmLm5nC3kJRXZBHS5JaiMt0WB54Cd9aSx0LO6eAEOHXTH1Lp"];
     if (!url || report.length == 0) {
         return;
     }

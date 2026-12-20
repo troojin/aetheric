@@ -330,6 +330,14 @@ def inject_apk(apk_path, so_path, output_path, keep_package=False):
                 with open(arsc_path, "wb") as af:
                     af.write(patched_arsc)
 
+        lib_root = os.path.join(tmp, "lib")
+        if os.path.isdir(lib_root):
+            for entry in os.listdir(lib_root):
+                if entry != "arm64-v8a":
+                    abi_dir = os.path.join(lib_root, entry)
+                    if os.path.isdir(abi_dir):
+                        shutil.rmtree(abi_dir)
+
         unaligned = output_path + ".unaligned.apk"
         with zipfile.ZipFile(unaligned, "w", zipfile.ZIP_DEFLATED) as zout:
             for root_dir, _, files in os.walk(tmp):

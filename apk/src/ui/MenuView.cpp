@@ -1,14 +1,18 @@
 #include "ui/MenuView.h"
+#include "common/Log.h"
 #include "ui/AethericIconData.h"
 #include "ui/BridgeDex.h"
-#include "ui/MenuHTML.h"
+#include "ui/StarfieldData.h"
 #include "crash/CrashReporter.h"
 
 #include <android/log.h>
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <pthread.h>
 #include <string>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -19,7 +23,7 @@ jclass gBridgeClass = nullptr;
 jobject gActivity = nullptr;
 bool gBridgeInstalled = false;
 std::function<void(const std::string &)> gOnRunScript;
-std::vector<std::string> gPendingLogs;
+std::vector<std::pair<std::string, std::string>> gPendingLogs;
 std::vector<std::string> gPendingRobloxLogs;
 bool gAntiAfk = true;
 bool gBgKeepAlive = true;
@@ -47,34 +51,83 @@ void detachEnv(bool didAttach) {
     }
 }
 
-void clearException(JNIEnv *env) {
-    if (env && env->ExceptionCheck()) {
-        env->ExceptionClear();
+void clearException(JNIEnv *env, const char *ctx = "jni") {
+    aethLogAndClearJniException(env, ctx);
+}
+
+jobject getApplicationContext(JNIEnv *env) {
+    if (!env) return nullptr;
+    jclass atClass = env->FindClass("android/app/ActivityThread");
+    if (!atClass) {
+        clearException(env, "FindClass(ActivityThread)");
+        return nullptr;
     }
+    jmethodID curAppMid = env->GetStaticMethodID(atClass, "currentApplication", "()Landroid/app/Application;");
+    jobject app = curAppMid ? env->CallStaticObjectMethod(atClass, curAppMid) : nullptr;
+    clearException(env, "currentApplication");
+    env->DeleteLocalRef(atClass);
+    return app;
+}
+
+void ensureDebugLogFile(JNIEnv *env, jobject ctx) {
+    static bool sPathSet = false;
+    if (sPathSet || !env) return;
+    jobject localCtx = ctx ? nullptr : getApplicationContext(env);
+    jobject useCtx = ctx ? ctx : localCtx;
+    if (!useCtx) return;
+
+    jclass ctxCls = env->GetObjectClass(useCtx);
+    jmethodID extMid = ctxCls ? env->GetMethodID(ctxCls, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;") : nullptr;
+    jobject dir = extMid ? env->CallObjectMethod(useCtx, extMid, nullptr) : nullptr;
+    clearException(env, "getExternalFilesDir");
+    if (ctxCls) env->DeleteLocalRef(ctxCls);
+    if (dir) {
+        jclass fileCls = env->GetObjectClass(dir);
+        jmethodID absMid = fileCls ? env->GetMethodID(fileCls, "getAbsolutePath", "()Ljava/lang/String;") : nullptr;
+        jstring jpath = absMid ? reinterpret_cast<jstring>(env->CallObjectMethod(dir, absMid)) : nullptr;
+        clearException(env, "getAbsolutePath");
+        if (fileCls) env->DeleteLocalRef(fileCls);
+        if (jpath) {
+            const char *utf = env->GetStringUTFChars(jpath, nullptr);
+            if (utf) {
+                std::string full = std::string(utf) + "/aetheric_debug.txt";
+                env->ReleaseStringUTFChars(jpath, utf);
+                sPathSet = true;
+                aethSetDebugLogPath(full);
+                AETH_LOGI("Debug log path: %s", full.c_str());
+            }
+            env->DeleteLocalRef(jpath);
+        }
+        env->DeleteLocalRef(dir);
+    }
+    if (localCtx) env->DeleteLocalRef(localCtx);
 }
 
 jobject getCurrentActivity(JNIEnv *env) {
     if (!env) {
+        AETH_LOGW("getCurrentActivity: env is null");
         return nullptr;
     }
     jclass atClass = env->FindClass("android/app/ActivityThread");
     if (!atClass) {
-        clearException(env);
+        clearException(env, "FindClass(ActivityThread)");
         return nullptr;
     }
     jmethodID curAtMid = env->GetStaticMethodID(atClass, "currentActivityThread", "()Landroid/app/ActivityThread;");
     jobject at = curAtMid ? env->CallStaticObjectMethod(atClass, curAtMid) : nullptr;
-    clearException(env);
+    clearException(env, "currentActivityThread");
     if (!at) {
+        AETH_LOGW("getCurrentActivity: currentActivityThread returned null");
         env->DeleteLocalRef(atClass);
         return nullptr;
     }
     jfieldID actsField = env->GetFieldID(atClass, "mActivities", "Landroid/util/ArrayMap;");
     jobject map = actsField ? env->GetObjectField(at, actsField) : nullptr;
-    clearException(env);
+    clearException(env, "mActivities");
     env->DeleteLocalRef(at);
     env->DeleteLocalRef(atClass);
     if (!map) {
+        AETH_LOGW("getCurrentActivity: mActivities is null");
         return nullptr;
     }
     jclass mapClass = env->GetObjectClass(map);
@@ -130,141 +183,37 @@ jobject getCurrentActivity(JNIEnv *env) {
     }
     env->DeleteLocalRef(itClass);
     env->DeleteLocalRef(it);
+    if (!found) {
+        AETH_LOGW("getCurrentActivity: no activity found in mActivities");
+    } else {
+        jclass actCls = env->GetObjectClass(found);
+        jmethodID getNameMid = actCls ? env->GetMethodID(actCls, "getClass", "()Ljava/lang/Class;") : nullptr;
+        jobject clsObj = getNameMid ? env->CallObjectMethod(found, getNameMid) : nullptr;
+        clearException(env, "getClass");
+        std::string clsNameStr = "?";
+        if (clsObj) {
+            jclass clsCls = env->GetObjectClass(clsObj);
+            jmethodID nameMid = clsCls ? env->GetMethodID(clsCls, "getName", "()Ljava/lang/String;") : nullptr;
+            jstring jname = nameMid ? reinterpret_cast<jstring>(env->CallObjectMethod(clsObj, nameMid)) : nullptr;
+            clearException(env, "getName");
+            if (jname) {
+                const char *utf = env->GetStringUTFChars(jname, nullptr);
+                if (utf) {
+                    clsNameStr = utf;
+                    env->ReleaseStringUTFChars(jname, utf);
+                }
+                env->DeleteLocalRef(jname);
+            }
+            if (clsCls) env->DeleteLocalRef(clsCls);
+            env->DeleteLocalRef(clsObj);
+        }
+        if (actCls) env->DeleteLocalRef(actCls);
+        AETH_LOGI("getCurrentActivity: found activity=%p class=%s", found, clsNameStr.c_str());
+    }
     return found;
 }
 
-std::string jsonEscape(const std::string &s) {
-    std::string out;
-    out.reserve(s.size() + 16);
-    out.push_back('"');
-    for (unsigned char c : s) {
-        if (c == '"') {
-            out += "\\\"";
-        } else if (c == '\\') {
-            out += "\\\\";
-        } else if (c == '\n') {
-            out += "\\n";
-        } else if (c == '\r') {
-            out += "\\r";
-        } else if (c == '\t') {
-            out += "\\t";
-        } else if (c < 0x20) {
-            char buf[8];
-            snprintf(buf, sizeof(buf), "\\u%04x", c);
-            out += buf;
-        } else {
-            out.push_back(static_cast<char>(c));
-        }
-    }
-    out.push_back('"');
-    return out;
-}
-
-bool jsonExtractString(const std::string &json, const char *key, std::string &out) {
-    std::string pat = std::string("\"") + key + "\"";
-    size_t pos = json.find(pat);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = json.find(':', pos + pat.size());
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos++;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) {
-        pos++;
-    }
-    if (pos >= json.size() || json[pos] != '"') {
-        return false;
-    }
-    pos++;
-    std::string res;
-    while (pos < json.size()) {
-        char c = json[pos++];
-        if (c == '"') {
-            out = res;
-            return true;
-        }
-        if (c == '\\' && pos < json.size()) {
-            char e = json[pos++];
-            if (e == 'n') res.push_back('\n');
-            else if (e == 'r') res.push_back('\r');
-            else if (e == 't') res.push_back('\t');
-            else if (e == '"' || e == '\\' || e == '/') res.push_back(e);
-            else if (e == 'u' && pos + 4 <= json.size()) {
-                unsigned int cp = 0;
-                if (sscanf(json.c_str() + pos, "%4x", &cp) == 1) {
-                    if (cp < 0x80) {
-                        res.push_back(static_cast<char>(cp));
-                    } else if (cp < 0x800) {
-                        res.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                        res.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    } else {
-                        res.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                        res.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                        res.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    }
-                }
-                pos += 4;
-            } else {
-                res.push_back(e);
-            }
-        } else {
-            res.push_back(c);
-        }
-    }
-    return false;
-}
-
-bool jsonExtractBool(const std::string &json, const char *key, bool &out) {
-    std::string pat = std::string("\"") + key + "\"";
-    size_t pos = json.find(pat);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = json.find(':', pos + pat.size());
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos++;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) {
-        pos++;
-    }
-    if (json.compare(pos, 4, "true") == 0) {
-        out = true;
-        return true;
-    }
-    if (json.compare(pos, 5, "false") == 0) {
-        out = false;
-        return true;
-    }
-    return false;
-}
-
-bool jsonExtractInt(const std::string &json, const char *key, int &out) {
-    std::string pat = std::string("\"") + key + "\"";
-    size_t pos = json.find(pat);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = json.find(':', pos + pat.size());
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos++;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) {
-        pos++;
-    }
-    char *endPtr = nullptr;
-    long v = strtol(json.c_str() + pos, &endPtr, 10);
-    if (endPtr == json.c_str() + pos) {
-        return false;
-    }
-    out = static_cast<int>(v);
-    return true;
-}
-
-void evalJsOnBridge(const std::string &js) {
+void callBridgeOneString(const char *methodName, const std::string &arg) {
     bool didAttach = false;
     JNIEnv *env = attachEnv(didAttach);
     if (!env) {
@@ -280,76 +229,103 @@ void evalJsOnBridge(const std::string &js) {
         }
     }
     if (cls && act) {
-        jmethodID mid = env->GetStaticMethodID(cls, "evalJs", "(Landroid/app/Activity;Ljava/lang/String;)V");
+        jmethodID mid = env->GetStaticMethodID(cls, methodName, "(Landroid/app/Activity;Ljava/lang/String;)V");
         if (mid) {
-            jstring jjs = env->NewStringUTF(js.c_str());
-            env->CallStaticVoidMethod(cls, mid, act, jjs);
-            env->DeleteLocalRef(jjs);
+            jstring jarg = env->NewStringUTF(arg.c_str());
+            env->CallStaticVoidMethod(cls, mid, act, jarg);
+            if (jarg) env->DeleteLocalRef(jarg);
         }
-        clearException(env);
+        clearException(env, methodName);
     }
     if (cls) env->DeleteLocalRef(cls);
     if (act) env->DeleteLocalRef(act);
     detachEnv(didAttach);
 }
 
-void JNICALL nativeOnJsMessage(JNIEnv *env, jclass clazz, jstring jmsg) {
-    (void)clazz;
-    if (!jmsg) {
+void callBridgeTwoStrings(const char *methodName, const std::string &arg1, const std::string &arg2) {
+    bool didAttach = false;
+    JNIEnv *env = attachEnv(didAttach);
+    if (!env) {
         return;
     }
-    const char *raw = env->GetStringUTFChars(jmsg, nullptr);
+    jclass cls = nullptr;
+    jobject act = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        if (gBridgeClass && gActivity && gBridgeInstalled) {
+            cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
+            act = env->NewLocalRef(gActivity);
+        }
+    }
+    if (cls && act) {
+        jmethodID mid = env->GetStaticMethodID(cls, methodName, "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V");
+        if (mid) {
+            jstring jarg1 = env->NewStringUTF(arg1.c_str());
+            jstring jarg2 = env->NewStringUTF(arg2.c_str());
+            env->CallStaticVoidMethod(cls, mid, act, jarg1, jarg2);
+            if (jarg1) env->DeleteLocalRef(jarg1);
+            if (jarg2) env->DeleteLocalRef(jarg2);
+        }
+        clearException(env, methodName);
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    if (act) env->DeleteLocalRef(act);
+    detachEnv(didAttach);
+}
+
+void JNICALL nativeExecute(JNIEnv *env, jclass clazz, jstring jsource) {
+    (void)clazz;
+    if (!jsource) {
+        return;
+    }
+    const char *raw = env->GetStringUTFChars(jsource, nullptr);
     if (!raw) {
         return;
     }
-    std::string json(raw);
-    env->ReleaseStringUTFChars(jmsg, raw);
+    std::string source(raw);
+    env->ReleaseStringUTFChars(jsource, raw);
+    std::function<void(const std::string &)> cb;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        cb = gOnRunScript;
+    }
+    if (cb) {
+        cb(source);
+    }
+}
 
-    std::string type;
-    if (!jsonExtractString(json, "type", type)) {
+void JNICALL nativeOnSetting(JNIEnv *env, jclass clazz, jstring jkey, jboolean value) {
+    (void)clazz;
+    if (!jkey) {
         return;
     }
-    if (type == "execute") {
-        std::string source;
-        if (jsonExtractString(json, "source", source)) {
-            std::function<void(const std::string &)> cb;
-            {
-                std::lock_guard<std::mutex> lock(gUiMutex);
-                cb = gOnRunScript;
-            }
-            if (cb) {
-                cb(source);
-            }
-        }
-    } else if (type == "logoRect") {
-        bool hidden = false;
-        if (jsonExtractBool(json, "hidden", hidden) && hidden) {
-            ModMenuManager::hideMenu();
-        }
-    } else if (type == "copyText") {
-        std::string text;
-        if (jsonExtractString(json, "text", text)) {
-            ModMenuManager::setClipboardText(text);
-        }
-    } else if (type == "readClip") {
-        int id = 0;
-        if (jsonExtractInt(json, "id", id)) {
-            std::string clip = ModMenuManager::getClipboardText();
-            std::string js = "window.__aethericResolveClip(" + std::to_string(id) + "," + jsonEscape(clip) + ");";
-            evalJsOnBridge(js);
-        }
-    } else if (type == "setting") {
-        std::string key;
-        bool val = false;
-        if (jsonExtractString(json, "key", key) && jsonExtractBool(json, "value", val)) {
-            std::lock_guard<std::mutex> lock(gUiMutex);
-            if (key == "antiAfk") {
-                gAntiAfk = val;
-            } else if (key == "bgKeepAlive") {
-                gBgKeepAlive = val;
-            }
-        }
+    const char *raw = env->GetStringUTFChars(jkey, nullptr);
+    if (!raw) {
+        return;
     }
+    std::string key(raw);
+    env->ReleaseStringUTFChars(jkey, raw);
+    bool val = (value == JNI_TRUE);
+    std::lock_guard<std::mutex> lock(gUiMutex);
+    if (key == "antiAfk") {
+        gAntiAfk = val;
+    } else if (key == "bgKeepAlive") {
+        gBgKeepAlive = val;
+    }
+}
+
+void JNICALL nativeAppendLog(JNIEnv *env, jclass clazz, jstring jline) {
+    (void)clazz;
+    if (!jline) {
+        return;
+    }
+    const char *raw = env->GetStringUTFChars(jline, nullptr);
+    if (!raw) {
+        return;
+    }
+    std::string line(raw);
+    env->ReleaseStringUTFChars(jline, raw);
+    ModMenuManager::appendLog(line);
 }
 
 void JNICALL nativeOnSendCrash(JNIEnv *env, jclass clazz, jstring jreport) {
@@ -374,17 +350,19 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
     jclass actClass = env->GetObjectClass(act);
     jmethodID getClMid = env->GetMethodID(actClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
     jobject parentCl = getClMid ? env->CallObjectMethod(act, getClMid) : nullptr;
-    clearException(env);
+    clearException(env, "getClassLoader");
     env->DeleteLocalRef(actClass);
     if (!parentCl) {
+        AETH_LOGE("ensureBridgeLoaded: getClassLoader failed");
         return false;
     }
 
     jclass bbClass = env->FindClass("java/nio/ByteBuffer");
     jmethodID allocMid = bbClass ? env->GetStaticMethodID(bbClass, "allocateDirect", "(I)Ljava/nio/ByteBuffer;") : nullptr;
     jobject bb = allocMid ? env->CallStaticObjectMethod(bbClass, allocMid, static_cast<jint>(kAethericBridgeDexLen)) : nullptr;
-    clearException(env);
+    clearException(env, "ByteBuffer.allocateDirect");
     if (!bb) {
+        AETH_LOGE("ensureBridgeLoaded: ByteBuffer.allocateDirect(%zu) failed", kAethericBridgeDexLen);
         if (bbClass) env->DeleteLocalRef(bbClass);
         env->DeleteLocalRef(parentCl);
         return false;
@@ -397,11 +375,12 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
     jclass dexClClass = env->FindClass("dalvik/system/InMemoryDexClassLoader");
     jmethodID dexCtor = dexClClass ? env->GetMethodID(dexClClass, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V") : nullptr;
     jobject dexCl = dexCtor ? env->NewObject(dexClClass, dexCtor, bb, parentCl) : nullptr;
-    clearException(env);
+    clearException(env, "InMemoryDexClassLoader.<init>");
     env->DeleteLocalRef(bb);
     env->DeleteLocalRef(bbClass);
     env->DeleteLocalRef(parentCl);
     if (!dexCl) {
+        AETH_LOGE("ensureBridgeLoaded: InMemoryDexClassLoader creation failed");
         if (dexClClass) env->DeleteLocalRef(dexClClass);
         return false;
     }
@@ -409,43 +388,31 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
     jmethodID loadClassMid = env->GetMethodID(dexClClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
     jstring clsName = env->NewStringUTF("com.aetheric.bridge.AethericBridge");
     jclass loaded = loadClassMid ? reinterpret_cast<jclass>(env->CallObjectMethod(dexCl, loadClassMid, clsName)) : nullptr;
-    clearException(env);
+    clearException(env, "loadClass(AethericBridge)");
     env->DeleteLocalRef(clsName);
     env->DeleteLocalRef(dexCl);
     env->DeleteLocalRef(dexClClass);
     if (!loaded) {
+        AETH_LOGE("ensureBridgeLoaded: loadClass(com.aetheric.bridge.AethericBridge) returned null");
         return false;
     }
 
     JNINativeMethod methods[] = {
-        {"nativeOnJsMessage", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeOnJsMessage)},
+        {"nativeExecute", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeExecute)},
+        {"nativeOnSetting", "(Ljava/lang/String;Z)V", reinterpret_cast<void *>(nativeOnSetting)},
+        {"nativeAppendLog", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeAppendLog)},
         {"nativeOnSendCrash", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeOnSendCrash)},
     };
-    if (env->RegisterNatives(loaded, methods, 2) != 0) {
-        clearException(env);
+    if (env->RegisterNatives(loaded, methods, 4) != 0) {
+        clearException(env, "RegisterNatives(AethericBridge)");
+        AETH_LOGE("ensureBridgeLoaded: RegisterNatives failed");
         env->DeleteLocalRef(loaded);
         return false;
     }
     gBridgeClass = reinterpret_cast<jclass>(env->NewGlobalRef(loaded));
     env->DeleteLocalRef(loaded);
+    AETH_LOGI("ensureBridgeLoaded: loaded gBridgeClass=%p dexLen=%zu", gBridgeClass, kAethericBridgeDexLen);
     return gBridgeClass != nullptr;
-}
-
-std::string buildAndroidMenuHtml() {
-    std::string html(reinterpret_cast<const char *>(kMenuHtml), sizeof(kMenuHtml));
-    const char *shim =
-        "<script>"
-        "window.webkit={messageHandlers:{aetheric:{postMessage:function(p){"
-        "try{window.AethericAndroid.postMessage(JSON.stringify(p));}catch(e){}"
-        "}}}};"
-        "</script>";
-    size_t headPos = html.find("<head>");
-    if (headPos != std::string::npos) {
-        html.insert(headPos + 6, shim);
-    } else {
-        html.insert(0, shim);
-    }
-    return html;
 }
 
 std::string formatTimestampedLine(const std::string &line) {
@@ -466,68 +433,232 @@ void ModMenuManager::setJavaVM(JavaVM *vm) {
     gVm = vm;
 }
 
-void ModMenuManager::setup() {
-    bool didAttach = false;
-    JNIEnv *env = attachEnv(didAttach);
-    if (!env) {
-        return;
+bool gWatcherStarted = false;
+bool gOverlayVisible = false;
+
+void resetBridgeFields(JNIEnv *env, jclass cls) {
+    if (!env || !cls) return;
+    jfieldID instFid = env->GetStaticFieldID(cls, "sInstalled", "Z");
+    if (instFid) env->SetStaticBooleanField(cls, instFid, JNI_FALSE);
+    clearException(env, "reset sInstalled");
+}
+
+bool isActivityUsable(JNIEnv *env, jobject act) {
+    if (!env || !act) return false;
+    jclass cls = env->GetObjectClass(act);
+    jmethodID finMid = cls ? env->GetMethodID(cls, "isFinishing", "()Z") : nullptr;
+    jboolean finishing = finMid ? env->CallBooleanMethod(act, finMid) : JNI_FALSE;
+    clearException(env, "isFinishing");
+    jmethodID desMid = cls ? env->GetMethodID(cls, "isDestroyed", "()Z") : nullptr;
+    jboolean destroyed = desMid ? env->CallBooleanMethod(act, desMid) : JNI_FALSE;
+    clearException(env, "isDestroyed");
+    if (cls) env->DeleteLocalRef(cls);
+    return !finishing && !destroyed;
+}
+
+bool installOnActivity(JNIEnv *env, jobject act) {
+    if (!env || !act || !isActivityUsable(env, act)) {
+        return false;
     }
-    jobject act = getCurrentActivity(env);
-    if (!act) {
-        detachEnv(didAttach);
-        return;
-    }
-    if (!ensureBridgeLoaded(env, act)) {
-        env->DeleteLocalRef(act);
-        detachEnv(didAttach);
-        return;
-    }
+    bool sameAct = false;
     {
         std::lock_guard<std::mutex> lock(gUiMutex);
+        if (gActivity && env->IsSameObject(gActivity, act) && gBridgeInstalled) {
+            sameAct = true;
+        }
+    }
+    if (sameAct) {
+        return true;
+    }
+    if (!ensureBridgeLoaded(env, act)) {
+        AETH_LOGE("installOnActivity: ensureBridgeLoaded failed");
+        return false;
+    }
+
+    jclass cls = nullptr;
+    bool hadPrevActivity = false;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        hadPrevActivity = (gActivity != nullptr);
         if (gActivity) {
             env->DeleteGlobalRef(gActivity);
         }
         gActivity = env->NewGlobalRef(act);
-    }
-
-    jclass cls = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(gUiMutex);
+        gBridgeInstalled = false;
         cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
     }
-    jmethodID installMid = cls ? env->GetStaticMethodID(cls, "install", "(Landroid/app/Activity;Ljava/lang/String;[B)V") : nullptr;
+    if (hadPrevActivity && cls) {
+        AETH_LOGI("installOnActivity: activity changed, resetting bridge static fields");
+        resetBridgeFields(env, cls);
+    }
+
+    jmethodID installMid = cls ? env->GetStaticMethodID(cls, "install", "(Landroid/app/Activity;[B[B)V") : nullptr;
+    clearException(env, "GetStaticMethodID(install)");
+    bool installed = false;
     if (installMid) {
-        std::string html = buildAndroidMenuHtml();
-        jstring jhtml = env->NewStringUTF(html.c_str());
+        AETH_LOGI("installOnActivity: calling AethericBridge.install act=%p icon=%zu star=%u", act, kAethericIconPngLen, kStarfieldJpgLen);
         jbyteArray jicon = env->NewByteArray(static_cast<jsize>(kAethericIconPngLen));
         if (jicon) {
             env->SetByteArrayRegion(jicon, 0, static_cast<jsize>(kAethericIconPngLen), reinterpret_cast<const jbyte *>(kAethericIconPng));
         }
-        env->CallStaticVoidMethod(cls, installMid, act, jhtml, jicon);
-        clearException(env);
-        if (jicon) env->DeleteLocalRef(jicon);
-        if (jhtml) env->DeleteLocalRef(jhtml);
-        {
-            std::lock_guard<std::mutex> lock(gUiMutex);
-            gBridgeInstalled = true;
+        jbyteArray jstar = env->NewByteArray(static_cast<jsize>(kStarfieldJpgLen));
+        if (jstar) {
+            env->SetByteArrayRegion(jstar, 0, static_cast<jsize>(kStarfieldJpgLen), reinterpret_cast<const jbyte *>(kStarfieldJpg));
         }
+        env->CallStaticVoidMethod(cls, installMid, act, jicon, jstar);
+        bool hadExc = aethLogAndClearJniException(env, "AethericBridge.install");
+        if (jicon) env->DeleteLocalRef(jicon);
+        if (jstar) env->DeleteLocalRef(jstar);
+        if (!hadExc) {
+            bool vis = false;
+            {
+                std::lock_guard<std::mutex> lock(gUiMutex);
+                gBridgeInstalled = true;
+                installed = true;
+                vis = gOverlayVisible;
+            }
+            jmethodID visMid = env->GetStaticMethodID(cls, "setOverlayVisible", "(Landroid/app/Activity;Z)V");
+            clearException(env, "GetStaticMethodID(setOverlayVisible)");
+            if (visMid) {
+                env->CallStaticVoidMethod(cls, visMid, act, vis ? JNI_TRUE : JNI_FALSE);
+                clearException(env, "setOverlayVisible");
+            }
+            AETH_LOGI("installOnActivity: AethericBridge.install succeeded, gBridgeInstalled=true vis=%d", vis ? 1 : 0);
+        } else {
+            AETH_LOGE("installOnActivity: AethericBridge.install threw Java exception");
+        }
+    } else {
+        AETH_LOGE("installOnActivity: installMid not found on AethericBridge");
     }
     if (cls) env->DeleteLocalRef(cls);
-    env->DeleteLocalRef(act);
-    detachEnv(didAttach);
+    return installed;
+}
 
-    std::vector<std::string> logsCopy;
+void flushPendingLogsToUi() {
+    std::vector<std::pair<std::string, std::string>> logsCopy;
     std::vector<std::string> rbxCopy;
     {
         std::lock_guard<std::mutex> lock(gUiMutex);
+        if (!gBridgeInstalled) return;
         logsCopy.swap(gPendingLogs);
         rbxCopy.swap(gPendingRobloxLogs);
     }
     for (const auto &l : logsCopy) {
-        evalJsOnBridge("if(window.appendLog)window.appendLog(" + jsonEscape(l) + ");");
+        callBridgeTwoStrings("appendLog", l.first, l.second);
     }
     for (const auto &l : rbxCopy) {
-        evalJsOnBridge("if(window.appendRobloxLog)window.appendRobloxLog(" + jsonEscape(l) + ");");
+        callBridgeOneString("appendRobloxLog", l);
+    }
+}
+
+void showNativeToast(JNIEnv *env, jobject ctx, const char *msg);
+
+void *activityWatcherThread(void *arg) {
+    (void)arg;
+    while (true) {
+        usleep(750000);
+        bool didAttach = false;
+        JNIEnv *env = attachEnv(didAttach);
+        if (!env) continue;
+        jobject act = getCurrentActivity(env);
+        if (act) {
+            ensureDebugLogFile(env, act);
+            bool needsInstall = false;
+            {
+                std::lock_guard<std::mutex> lock(gUiMutex);
+                if (!gActivity || !env->IsSameObject(gActivity, act) || !gBridgeInstalled) {
+                    needsInstall = true;
+                }
+            }
+            if (needsInstall) {
+                if (installOnActivity(env, act)) {
+                    flushPendingLogsToUi();
+                } else {
+                    showNativeToast(env, act, "Aetheric: UI attach failed");
+                }
+            }
+            env->DeleteLocalRef(act);
+        }
+        detachEnv(didAttach);
+    }
+    return nullptr;
+}
+
+void showNativeToast(JNIEnv *env, jobject ctx, const char *msg) {
+    if (!env || !ctx || !msg) return;
+    jclass looperCls = env->FindClass("android/os/Looper");
+    if (!looperCls) {
+        clearException(env, "FindClass(Looper)");
+        return;
+    }
+    jmethodID myLooperMid = env->GetStaticMethodID(looperCls, "myLooper", "()Landroid/os/Looper;");
+    jobject looper = myLooperMid ? env->CallStaticObjectMethod(looperCls, myLooperMid) : nullptr;
+    clearException(env, "myLooper");
+    if (!looper) {
+        jmethodID prepMid = env->GetStaticMethodID(looperCls, "prepare", "()V");
+        if (prepMid) env->CallStaticVoidMethod(looperCls, prepMid);
+        clearException(env, "Looper.prepare");
+    } else {
+        env->DeleteLocalRef(looper);
+    }
+    env->DeleteLocalRef(looperCls);
+
+    jclass toastCls = env->FindClass("android/widget/Toast");
+    if (!toastCls) {
+        clearException(env, "FindClass(Toast)");
+        return;
+    }
+    jmethodID makeMid = env->GetStaticMethodID(toastCls, "makeText", "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;");
+    if (makeMid) {
+        jstring jmsg = env->NewStringUTF(msg);
+        jobject t = env->CallStaticObjectMethod(toastCls, makeMid, ctx, jmsg, 1);
+        clearException(env, "Toast.makeText");
+        if (jmsg) env->DeleteLocalRef(jmsg);
+        if (t) {
+            jmethodID showMid = env->GetMethodID(toastCls, "show", "()V");
+            if (showMid) env->CallVoidMethod(t, showMid);
+            clearException(env, "Toast.show");
+            env->DeleteLocalRef(t);
+        }
+    }
+    env->DeleteLocalRef(toastCls);
+}
+
+void ModMenuManager::setup() {
+    AETH_LOGI("ModMenuManager::setup: start gVm=%p", reinterpret_cast<void *>(gVm));
+    bool didAttach = false;
+    JNIEnv *env = attachEnv(didAttach);
+    if (!env) {
+        AETH_LOGE("ModMenuManager::setup: attachEnv returned null");
+    } else {
+        ensureDebugLogFile(env, nullptr);
+        jobject act = getCurrentActivity(env);
+        if (!act) {
+            AETH_LOGW("ModMenuManager::setup: getCurrentActivity returned null, will retry in watcher");
+        } else {
+            if (installOnActivity(env, act)) {
+                flushPendingLogsToUi();
+            } else {
+                showNativeToast(env, act, "Aetheric: UI install failed (see aetheric_debug.txt)");
+            }
+            env->DeleteLocalRef(act);
+        }
+        detachEnv(didAttach);
+    }
+
+    bool startWatcher = false;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        if (!gWatcherStarted) {
+            gWatcherStarted = true;
+            startWatcher = true;
+        }
+    }
+    if (startWatcher) {
+        pthread_t tid = 0;
+        if (pthread_create(&tid, nullptr, activityWatcherThread, nullptr) == 0) {
+            pthread_detach(tid);
+        }
     }
 }
 
@@ -604,22 +735,54 @@ void ModMenuManager::unloadMenu() {
     hideMenu();
 }
 
+void ModMenuManager::setOverlayVisible(bool visible) {
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        gOverlayVisible = visible;
+    }
+    bool didAttach = false;
+    JNIEnv *env = attachEnv(didAttach);
+    if (!env) return;
+    jclass cls = nullptr;
+    jobject act = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        if (gBridgeClass && gActivity) {
+            cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
+            act = env->NewLocalRef(gActivity);
+        }
+    }
+    if (cls && act) {
+        jmethodID mid = env->GetStaticMethodID(cls, "setOverlayVisible", "(Landroid/app/Activity;Z)V");
+        if (mid) env->CallStaticVoidMethod(cls, mid, act, visible ? JNI_TRUE : JNI_FALSE);
+        clearException(env, "setOverlayVisible");
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    if (act) env->DeleteLocalRef(act);
+    detachEnv(didAttach);
+}
+
 void ModMenuManager::appendLog(const std::string &line) {
-    std::string formatted = formatTimestampedLine(line);
+    appendLog(line, "");
+}
+
+void ModMenuManager::appendLog(const std::string &summary, const std::string &fullDetail) {
+    std::string formatted = formatTimestampedLine(summary);
+    std::string formattedDetail = fullDetail.empty() ? formatted : formatTimestampedLine(fullDetail);
     AethericCrashReporter::recordLog(formatted);
     bool installed = false;
     {
         std::lock_guard<std::mutex> lock(gUiMutex);
         installed = gBridgeInstalled;
         if (!installed) {
-            gPendingLogs.push_back(formatted);
+            gPendingLogs.emplace_back(formatted, formattedDetail);
             if (gPendingLogs.size() > 200) {
                 gPendingLogs.erase(gPendingLogs.begin());
             }
         }
     }
     if (installed) {
-        evalJsOnBridge("if(window.appendLog)window.appendLog(" + jsonEscape(formatted) + ");");
+        callBridgeTwoStrings("appendLog", formatted, formattedDetail);
     }
 }
 
@@ -637,7 +800,7 @@ void ModMenuManager::appendRobloxLog(const std::string &line) {
         }
     }
     if (installed) {
-        evalJsOnBridge("if(window.appendRobloxLog)window.appendRobloxLog(" + jsonEscape(formatted) + ");");
+        callBridgeOneString("appendRobloxLog", formatted);
     }
 }
 
@@ -670,7 +833,7 @@ void ModMenuManager::showPendingCrashAlert(const std::string &report) {
 }
 
 void ModMenuManager::showToast(const std::string &message) {
-    evalJsOnBridge("if(window.toast)window.toast(" + jsonEscape(message) + ");");
+    callBridgeOneString("showToast", message);
 }
 
 void ModMenuManager::setOnRunScript(std::function<void(const std::string &)> handler) {

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <unistd.h>
 
+#include "common/Log.h"
 #include "crash/CrashReporter.h"
 #include "hooks/Hooks.h"
 #include "menu/Menu.h"
@@ -15,40 +16,98 @@ namespace {
 
 using FnGetCreatedJavaVMs = jint (*)(JavaVM **, jsize, jsize *);
 
-void ensureJavaVM() {
-    auto fn = reinterpret_cast<FnGetCreatedJavaVMs>(dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs"));
-    if (!fn) {
-        return;
+JavaVM *findJavaVM() {
+    auto trySym = [](void *handle, const char *libName) -> JavaVM * {
+        auto fn = reinterpret_cast<FnGetCreatedJavaVMs>(dlsym(handle, "JNI_GetCreatedJavaVMs"));
+        if (!fn) {
+            AETH_LOGW("findJavaVM: no JNI_GetCreatedJavaVMs in %s", libName);
+            return nullptr;
+        }
+        JavaVM *vm = nullptr;
+        jsize count = 0;
+        jint rc = fn(&vm, 1, &count);
+        AETH_LOGI("findJavaVM(%s): rc=%d count=%d vm=%p", libName, (int)rc, (int)count, (void *)vm);
+        if (rc == JNI_OK && count > 0 && vm != nullptr) {
+            return vm;
+        }
+        return nullptr;
+    };
+
+    if (JavaVM *vm = trySym(RTLD_DEFAULT, "RTLD_DEFAULT")) {
+        return vm;
     }
-    JavaVM *vm = nullptr;
-    jsize count = 0;
-    if (fn(&vm, 1, &count) == JNI_OK && count > 0 && vm != nullptr) {
+
+    const char *libs[] = {"libnativehelper.so", "libart.so", "libandroid_runtime.so"};
+    for (const char *lib : libs) {
+        void *h = dlopen(lib, RTLD_NOLOAD);
+        if (!h) {
+            h = dlopen(lib, RTLD_NOW);
+        }
+        if (h) {
+            if (JavaVM *vm = trySym(h, lib)) {
+                return vm;
+            }
+            auto **artVmPtr = reinterpret_cast<JavaVM **>(dlsym(h, "_ZN7android14AndroidRuntime7mJavaVME"));
+            if (artVmPtr && *artVmPtr) {
+                AETH_LOGI("findJavaVM(%s): AndroidRuntime::mJavaVM=%p", lib, (void *)(*artVmPtr));
+                return *artVmPtr;
+            }
+        } else {
+            AETH_LOGW("findJavaVM: dlopen(%s) failed: %s", lib, dlerror() ? dlerror() : "?");
+        }
+    }
+    return nullptr;
+}
+
+void ensureJavaVM() {
+    JavaVM *vm = findJavaVM();
+    if (!vm) {
+        for (int i = 0; i < 6 && !vm; i++) {
+            usleep(500000);
+            vm = findJavaVM();
+        }
+    }
+    if (vm) {
         AethericNetworking::setJavaVM(vm);
         ModMenuManager::setJavaVM(vm);
+    } else {
+        AETH_LOGE("ensureJavaVM: failed to locate JavaVM");
     }
 }
 
 void *initThread(void *arg) {
     (void)arg;
+    AETH_LOGI("initThread: started, sleeping 2s");
     sleep(2);
+    AETH_LOGI("initThread: calling ensureJavaVM");
     ensureJavaVM();
+    AETH_LOGI("initThread: installing crash reporter");
     AethericCrashReporter::install();
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {
+        AETH_LOGW("initThread: pending crash report detected (%zu bytes)", pending.size());
         ModMenuManager::appendLog("System: Previous crash report detected");
     }
+    AETH_LOGI("initThread: calling installAndroidHooks");
     installAndroidHooks();
+    AETH_LOGI("initThread: calling AethericMenu::configure");
     AethericMenu::configure();
+    AETH_LOGI("initThread: calling ModMenuManager::setup");
     ModMenuManager::setup();
     if (!pending.empty()) {
+        AETH_LOGI("initThread: showing pending crash alert");
         ModMenuManager::showPendingCrashAlert(pending);
     }
+    AETH_LOGI("initThread: finished");
     return nullptr;
 }
 
 __attribute__((constructor)) void aethericEntry(void) {
+    AETH_LOGI("aethericEntry: constructor invoked");
     pthread_t tid = 0;
-    if (pthread_create(&tid, nullptr, initThread, nullptr) == 0) {
+    int rc = pthread_create(&tid, nullptr, initThread, nullptr);
+    AETH_LOGI("aethericEntry: pthread_create rc=%d", rc);
+    if (rc == 0) {
         pthread_detach(tid);
     }
 }
@@ -57,6 +116,7 @@ __attribute__((constructor)) void aethericEntry(void) {
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
+    AETH_LOGI("JNI_OnLoad: vm=%p", (void *)vm);
     AethericNetworking::setJavaVM(vm);
     ModMenuManager::setJavaVM(vm);
     return JNI_VERSION_1_6;

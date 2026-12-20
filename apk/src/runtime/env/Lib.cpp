@@ -798,73 +798,82 @@ int l_getcustomasset(lua_State *L) {
     return 1;
 }
 
-static int l_readGameIds(lua_State *L) {
+static bool isLuarmorUrl(const std::string &url) {
+    size_t schemeEnd = url.find("://");
+    size_t hostStart = (schemeEnd == std::string::npos) ? 0 : (schemeEnd + 3);
+    size_t hostEnd = url.find_first_of(":/?#", hostStart);
+    std::string host = url.substr(hostStart, hostEnd == std::string::npos ? std::string::npos : (hostEnd - hostStart));
+    for (char &ch : host) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    if (host == "luarmor.net") {
+        return true;
+    }
+    const std::string suffix = ".luarmor.net";
+    return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static std::string fallbackSessionUuid(void) {
+    static std::string cached;
+    if (cached.empty()) {
+        uint8_t rnd[16];
+        randomBytes(rnd, sizeof(rnd));
+        rnd[6] = (rnd[6] & 0x0f) | 0x40;
+        rnd[8] = (rnd[8] & 0x3f) | 0x80;
+        static const char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(rnd); i++) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) cached.push_back('-');
+            cached.push_back(hex[(rnd[i] >> 4) & 0xf]);
+            cached.push_back(hex[rnd[i] & 0xf]);
+        }
+    }
+    return cached;
+}
+
+static void readGameSessionIds(lua_State *L, std::string &outGameId, int64_t &outPlaceId) {
+    outGameId.clear();
+    outPlaceId = 0;
+    int savedTop = gEnvLua.gettop(L);
     gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
-    int gType = gEnvLua.type(L, -1);
-    if (gType != AETHERIC_LUA_TUSERDATA && gType != AETHERIC_LUA_TTABLE) {
-        return 0;
-    }
-    int gIdx = gEnvLua.gettop(L);
-    gEnvLua.getfield(L, gIdx, "JobId");
-    gEnvLua.getfield(L, gIdx, "PlaceId");
-    return 2;
-}
-
-static bool hasHeaderCI(const std::map<std::string, std::string> &headers, const char *target) {
-    for (const auto &kv : headers) {
-        size_t i = 0;
-        const std::string &k = kv.first;
-        while (i < k.size() && target[i] != '\0') {
-            if (tolower(static_cast<unsigned char>(k[i])) != tolower(static_cast<unsigned char>(target[i]))) {
-                break;
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA || gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int gameIdx = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, gameIdx, "JobId");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            const char *js = gEnvLua.tolstring(L, -1, nullptr);
+            if (js && js[0] != '\0') {
+                outGameId = js;
             }
-            i++;
         }
-        if (i == k.size() && target[i] == '\0') {
-            return true;
+        gEnvLua.settop(L, gameIdx);
+        gEnvLua.getfield(L, gameIdx, "PlaceId");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER) {
+            outPlaceId = static_cast<int64_t>(gEnvLua.tonumberx(L, -1, nullptr));
         }
     }
-    return false;
+    gEnvLua.settop(L, savedTop);
+    if (outGameId.empty()) {
+        outGameId = fallbackSessionUuid();
+    }
 }
 
-static void populateDefaultRequestHeaders(lua_State *L, std::map<std::string, std::string> &headers) {
-    if (!hasHeaderCI(headers, "User-Agent")) {
-        headers["User-Agent"] = "Aetheric Android/1.01";
-    }
-    if (!hasHeaderCI(headers, "Aetheric-Fingerprint")) {
+static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, const std::string &url) {
+    std::string gameId;
+    int64_t placeId = 0;
+    readGameSessionIds(L, gameId, placeId);
+    std::string sessionJson = "{\"GameId\":\"" + gameId + "\",\"PlaceId\":" + std::to_string(placeId) + "}";
+    std::map<std::string, std::string> headers;
+    headers["Roblox-Game-Id"] = gameId;
+    headers["Roblox-Session-Id"] = sessionJson;
+    if (isLuarmorUrl(url)) {
+        headers["User-Agent"] = "Seliware/1.0";
+        headers["Seliware-Fingerprint"] = envPersistentHWID();
+    } else {
+        headers["User-Agent"] = "Aetheric/1.01";
         headers["Aetheric-Fingerprint"] = envPersistentHWID();
     }
-    if (L && gEnvLua.pushcclosurek && gEnvLua.gettop && gEnvLua.settop) {
-        int savedTop = gEnvLua.gettop(L);
-        gEnvLua.pushcclosurek(L, l_readGameIds, "readGameIds", 0, nullptr);
-        if (envSafePCall(L, 0, 2, 0) == 0 && gEnvLua.gettop(L) >= savedTop + 2) {
-            std::string jobId;
-            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING) {
-                size_t jlen = 0;
-                const char *jc = gEnvLua.tolstring(L, -2, &jlen);
-                if (jc && jlen > 0) {
-                    jobId.assign(jc, jlen);
-                }
-            }
-            int64_t placeId = 0;
-            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER && gEnvLua.tonumberx) {
-                int isnum = 0;
-                double pnum = gEnvLua.tonumberx(L, -1, &isnum);
-                if (isnum && pnum > 0) {
-                    placeId = static_cast<int64_t>(pnum);
-                }
-            }
-            if (!jobId.empty()) {
-                if (!hasHeaderCI(headers, "Roblox-Game-Id")) {
-                    headers["Roblox-Game-Id"] = jobId;
-                }
-                if (!hasHeaderCI(headers, "Roblox-Session-Id")) {
-                    headers["Roblox-Session-Id"] = "{\"GameId\":\"" + jobId + "\",\"PlaceId\":" + std::to_string(placeId) + "}";
-                }
-            }
-        }
-        gEnvLua.settop(L, savedTop);
-    }
+    return headers;
 }
 
 int l_request(lua_State *L) {
@@ -888,7 +897,7 @@ int l_request(lua_State *L) {
     }
     gEnvLua.settop(L, -2);
 
-    std::map<std::string, std::string> headers;
+    std::map<std::string, std::string> headers = buildSessionHttpHeaders(L, url);
     gEnvLua.getfield(L, 1, "Headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
         int hIdx = gEnvLua.gettop(L);
@@ -903,7 +912,6 @@ int l_request(lua_State *L) {
         }
     }
     gEnvLua.settop(L, -2);
-    populateDefaultRequestHeaders(L, headers);
 
     std::string body;
     gEnvLua.getfield(L, 1, "Body");
@@ -928,6 +936,7 @@ int l_request(lua_State *L) {
     gEnvLua.createtable(L, 0, static_cast<int>(resp.headers.size()));
     int rhIdx = gEnvLua.gettop(L);
     for (const auto &kv : resp.headers) {
+        if (kv.first.empty()) continue;
         gEnvLua.pushlstring(L, kv.second.data(), kv.second.size());
         gEnvLua.setfield(L, rhIdx, kv.first.c_str());
     }
@@ -994,26 +1003,29 @@ std::string envAssetRootDirectory(void) {
 }
 
 int envHttpGetImpl(lua_State *L) {
+    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
     size_t ulen = 0;
-    const char *u = gEnvLua.tolstring(L, 1, &ulen);
+    const char *u = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &ulen) : nullptr;
     if (!u) return envRaiseError(L, "httpget expects url");
-    std::map<std::string, std::string> headers;
-    populateDefaultRequestHeaders(L, headers);
-    AethericHTTPResponse resp = AethericNetworking::performRequest(std::string(u, ulen), "GET", headers, "");
+    std::string url(u, ulen);
+    std::map<std::string, std::string> headers = buildSessionHttpHeaders(L, url);
+    AethericHTTPResponse resp = AethericNetworking::performRequest(url, "GET", headers, "");
     if (!resp.success) return envRaiseError(L, "HTTP request failed");
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     return 1;
 }
 
 int envHttpPostImpl(lua_State *L) {
+    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
     size_t ulen = 0, blen = 0;
-    const char *u = gEnvLua.tolstring(L, 1, &ulen);
-    const char *b = gEnvLua.tolstring(L, 2, &blen);
+    const char *u = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &ulen) : nullptr;
+    const char *b = (gEnvLua.type(L, urlIdx + 1) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx + 1, &blen) : nullptr;
     if (!u) return envRaiseError(L, "httppost expects url");
-    std::map<std::string, std::string> headers;
-    populateDefaultRequestHeaders(L, headers);
+    std::string url(u, ulen);
+    std::map<std::string, std::string> headers = buildSessionHttpHeaders(L, url);
+    headers["Content-Type"] = "application/json";
     AethericHTTPResponse resp = AethericNetworking::performRequest(
-        std::string(u, ulen), "POST", headers, b ? std::string(b, blen) : "");
+        url, "POST", headers, b ? std::string(b, blen) : "");
     if (!resp.success) return envRaiseError(L, "HTTP POST failed");
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     return 1;

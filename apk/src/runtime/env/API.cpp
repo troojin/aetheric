@@ -1,5 +1,6 @@
 #include "runtime/env/API.h"
 #include "runtime/env/Internal.h"
+#include "common/Log.h"
 #include "crash/CrashReporter.h"
 #include "ui/MenuView.h"
 
@@ -1329,8 +1330,10 @@ static int l_debug_getproto(lua_State *L) {
     if (activated) {
         gEnvLua.createtable(L, 4, 0);
         int tblIdx = gEnvLua.gettop(L);
-        ActiveProtoCtx ctx{L, subP, tblIdx, 0, off};
-        gEnvLua.visitgco(L, &ctx, activeProtoVisitor);
+        if (gEnvLua.visitgco) {
+            ActiveProtoCtx ctx{L, subP, tblIdx, 0, off};
+            gEnvLua.visitgco(L, &ctx, activeProtoVisitor);
+        }
         return 1;
     }
     pushInactiveProtoClosure(L, outerCl, subP);
@@ -1944,6 +1947,9 @@ int envSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
             ef = efPtr - stack;
         }
     }
+    if (!gEnvLua.luaD_pcall || !gEnvLua.luaF_call) {
+        return gEnvLua.pcall ? gEnvLua.pcall(L, nargs, nresults, errfunc) : 2;
+    }
     AethericLuaCallS c{func, nresults};
     return gEnvLua.luaD_pcall(L, gEnvLua.luaF_call, &c, oldFunc, ef);
 }
@@ -2225,6 +2231,7 @@ void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
     envRegisterAliases(L, kGetHwidAliases, 1, l_gethwid);
     envRegisterAliases(L, kGetFunctionHashAliases, 1, l_getfunctionhash);
 
+    AETH_LOGI("AethericRegisterEnvAPI: aliases done, registering subtables");
     envEnsureSubtable(L, envIdx, "debug");
     int dbgSub = gEnvLua.gettop(L);
     envRegisterFunction(L, dbgSub, "getconstant", l_debug_getconstant);
@@ -2258,13 +2265,16 @@ void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
     gEnvLua.settop(L, envIdx);
     gGenvRef = gEnvLua.ref(L, envIdx);
 
+    AETH_LOGI("AethericRegisterEnvAPI: registering libs");
     envRegisterCryptAndCodecLibs(L, envIdx);
     envRegisterFilesystemAndNetworkLibs(L, envIdx);
     envRegisterRobloxAndDrawingLibs(L, envIdx);
 
     gEnvLua.settop(L, savedTop);
 
+    AETH_LOGI("AethericRegisterEnvAPI: installing engine hooks");
     envInstallEngineHooks();
+    AETH_LOGI("AethericRegisterEnvAPI: finished");
 }
 
 void AethericAttachThreadEnv(lua_State *L) {

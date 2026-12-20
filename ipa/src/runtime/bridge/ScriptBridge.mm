@@ -101,12 +101,17 @@ struct ScopedUnfairLock {
     ~ScopedUnfairLock() { os_unfair_lock_unlock(lk); }
 };
 
+struct QueuedScript {
+    std::string preview;
+    std::string bytecode;
+};
+
 static ResolvedAPI gAPI;
 static AethericLuaAPI gEnvAPI;
 static lua_State *gRegisteredEnvState = nullptr;
 static NSString *gLastAttachDiag = nil;
 static os_unfair_lock gBridgeLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableArray<NSString *> *gExecQueue = nil;
+static std::vector<QueuedScript> gExecQueue;
 
 static void *gHookedJob = nullptr;
 static void **gOrigVtable = nullptr;
@@ -117,13 +122,6 @@ static lua_State *gGlobalState = nullptr;
 static bool gAttached = false;
 static bool gPendingRetryScheduled = false;
 static __thread bool gInExec = false;
-
-static NSMutableArray<NSString *> *queueLocked() {
-    if (!gExecQueue) {
-        gExecQueue = [NSMutableArray array];
-    }
-    return gExecQueue;
-}
 
 static bool isPlausiblePtr(uintptr_t p) {
     uintptr_t stripped = p & 0x00FFFFFFFFFFFFFFULL;
@@ -1004,7 +1002,7 @@ static bool compileForRoblox(const char *src, size_t len, std::string &outByteco
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = 1;
+        compileOptions.optimizationLevel = 2;
         compileOptions.debugLevel = 1;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
@@ -1372,26 +1370,17 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
     return current;
 }
 
-static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource) {
-    if (!resolvedSource || resolvedSource.length == 0) {
+static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
+    if (item.bytecode.empty()) {
         return;
     }
-    [AethericCrashReporter setLastExec:resolvedSource];
-    NSData *utf8Data = [resolvedSource dataUsingEncoding:NSUTF8StringEncoding];
-    if (!utf8Data || utf8Data.length == 0) {
-        return;
-    }
-
-    [AethericCrashReporter setBreadcrumb:"execute:compile"];
-    size_t len = utf8Data.length;
-    std::string bytecode;
-    std::string compileErr;
-    if (!compileForRoblox(static_cast<const char *>(utf8Data.bytes), len, bytecode, compileErr)) {
-        NSString *msg = compileErr.empty()
-            ? @"compile error"
-            : [NSString stringWithUTF8String:compileErr.c_str()];
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Script syntax error %@", msg]];
-        return;
+    if (!item.preview.empty()) {
+        NSString *prevNs = [[NSString alloc] initWithBytes:item.preview.data()
+                                                    length:item.preview.size()
+                                                  encoding:NSUTF8StringEncoding];
+        if (prevNs) {
+            [AethericCrashReporter setLastExec:prevNs];
+        }
     }
 
     int savedTop = gAPI.luaGetTop(baseState);
@@ -1428,7 +1417,7 @@ static void executeOneOnVMThread(lua_State *baseState, NSString *resolvedSource)
 
     [AethericCrashReporter setBreadcrumb:"execute:load"];
     std::string loadErr;
-    int loadStatus = bridgeLoadCompiled(co, "=Aetheric", bytecode, loadErr);
+    int loadStatus = bridgeLoadCompiled(co, "=Aetheric", item.bytecode, loadErr);
     if (loadStatus != 0) {
         NSString *msg = loadErr.empty()
             ? @"load error"
@@ -1461,7 +1450,8 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         return res;
     }
 
-    NSString *nextScript = nil;
+    QueuedScript nextScript;
+    bool hasNext = false;
     lua_State *L = nullptr;
     void *sc = nullptr;
     {
@@ -1482,9 +1472,10 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         }
         gScriptContext = sc;
         gGlobalState = L;
-        if (gExecQueue && gExecQueue.count > 0) {
-            nextScript = [gExecQueue objectAtIndex:0];
-            [gExecQueue removeObjectAtIndex:0];
+        if (!gExecQueue.empty()) {
+            nextScript = std::move(gExecQueue.front());
+            gExecQueue.erase(gExecQueue.begin());
+            hasNext = true;
         }
     }
 
@@ -1494,8 +1485,8 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         ensureEnvRegistered(L, sc);
         [AethericCrashReporter setBreadcrumb:"whsj:pump_frame"];
         AethericPumpEnvFrame(L);
-        if (nextScript) {
-            executeOneOnVMThread(L, nextScript);
+        if (hasNext) {
+            executeOneOnVMThread(L, std::move(nextScript));
         }
         [AethericCrashReporter setBreadcrumb:"whsj:idle"];
     }
@@ -1521,9 +1512,7 @@ static void detachLocked(bool clearQueue) {
         gRegisteredEnvState = nullptr;
     }
     if (clearQueue) {
-        if (gExecQueue) {
-            [gExecQueue removeAllObjects];
-        }
+        gExecQueue.clear();
     }
 }
 
@@ -1613,7 +1602,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
         bool inGame = false;
         {
             ScopedUnfairLock lock(&gBridgeLock);
-            hasPending = gExecQueue && gExecQueue.count > 0;
+            hasPending = !gExecQueue.empty();
             if (!hasPending) {
                 gPendingRetryScheduled = false;
                 return;
@@ -1722,6 +1711,25 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
             [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
             return;
         }
+        NSData *utf8Data = [resolved dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8Data || utf8Data.length == 0) {
+            [ModMenuManager appendLog:@"Error: Empty or invalid UTF-8 script"];
+            return;
+        }
+        [AethericCrashReporter setBreadcrumb:"execute:compile"];
+        std::string bytecode;
+        std::string compileErr;
+        if (!compileForRoblox(static_cast<const char *>(utf8Data.bytes), utf8Data.length, bytecode, compileErr)) {
+            NSString *msg = compileErr.empty()
+                ? @"compile error"
+                : [NSString stringWithUTF8String:compileErr.c_str()];
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Script syntax error %@", msg]];
+            return;
+        }
+        QueuedScript item;
+        size_t prevLen = utf8Data.length < 160 ? utf8Data.length : 160;
+        item.preview.assign(static_cast<const char *>(utf8Data.bytes), prevLen);
+        item.bytecode = std::move(bytecode);
         bool needsRetry = false;
         {
             ScopedUnfairLock lock(&gBridgeLock);
@@ -1730,13 +1738,13 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
                     [ModMenuManager appendLog:@"Error: Luau VM not ready yet — join a game session first"];
                     return;
                 }
-                [queueLocked() addObject:resolved];
+                gExecQueue.push_back(std::move(item));
                 if (!gPendingRetryScheduled) {
                     gPendingRetryScheduled = true;
                     needsRetry = true;
                 }
             } else {
-                [queueLocked() addObject:resolved];
+                gExecQueue.push_back(std::move(item));
             }
         }
         if (needsRetry) {

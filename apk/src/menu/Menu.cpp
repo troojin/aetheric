@@ -1,4 +1,5 @@
 #include "menu/Menu.h"
+#include "common/Log.h"
 #include "crash/CrashReporter.h"
 #include "fs/VirtualFS.h"
 #include "runtime/bridge/ScriptBridge.h"
@@ -32,25 +33,33 @@ void runAutoexecIfNeeded() {
 }
 
 void attachRetryWorker(uint64_t gen) {
+    AETH_LOGI("attachRetryWorker: started gen=%llu", static_cast<unsigned long long>(gen));
     usleep(3000000);
     for (int i = 0; i < 60; i++) {
         if (!gSessionActive.load() || gAttachGen.load() != gen) {
+            AETH_LOGI("attachRetryWorker: aborted gen=%llu active=%d", static_cast<unsigned long long>(gen), gSessionActive.load() ? 1 : 0);
             return;
         }
         if (AethericScriptBridge::shared().attach()) {
+            AETH_LOGI("attachRetryWorker: attached to Roblox VM at attempt=%d", i + 1);
             ModMenuManager::appendLog("Connected to Roblox VM");
             runAutoexecIfNeeded();
             while (gSessionActive.load() && gAttachGen.load() == gen) {
                 usleep(1000000);
                 int health = AethericScriptBridge::shared().checkSessionHealth();
                 if (health == 2) {
+                    AETH_LOGI("attachRetryWorker: reconnected to Roblox VM");
                     ModMenuManager::appendLog("System: Reconnected to Roblox VM");
                 }
             }
             return;
         }
+        if (i == 0 || (i + 1) % 10 == 0) {
+            AETH_LOGW("attachRetryWorker: waiting for VM attempt=%d/60 diag=%s", i + 1, AethericScriptBridge::shared().lastAttachDiagnostic().c_str());
+        }
         usleep(500000);
     }
+    AETH_LOGE("attachRetryWorker: timed out diag=%s", AethericScriptBridge::shared().lastAttachDiagnostic().c_str());
     ModMenuManager::appendLog("Error: Could not connect to Roblox VM (timed out)");
 }
 
@@ -76,6 +85,7 @@ void AethericMenu::configure() {
 }
 
 void AethericMenu::onSessionStarted() {
+    AETH_LOGI("AethericMenu::onSessionStarted");
     AethericCrashReporter::rearm();
     AethericCrashReporter::setBreadcrumb("session:started");
     if (gSessionActive.exchange(true)) {
@@ -84,14 +94,17 @@ void AethericMenu::onSessionStarted() {
     gAutoexecRan.store(false);
     uint64_t gen = ++gAttachGen;
     ModMenuManager::appendLog("System: Joined game session");
+    ModMenuManager::setOverlayVisible(true);
     std::thread([gen]() { attachRetryWorker(gen); }).detach();
 }
 
 void AethericMenu::onSessionEnded() {
+    AETH_LOGI("AethericMenu::onSessionEnded");
     gSessionActive.store(false);
     gAutoexecRan.store(false);
     ++gAttachGen;
     AethericScriptBridge::shared().detach();
     ModMenuManager::appendLog("System: Left game session");
+    ModMenuManager::setOverlayVisible(false);
     ModMenuManager::unloadMenu();
 }

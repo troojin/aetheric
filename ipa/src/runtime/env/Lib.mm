@@ -377,6 +377,17 @@ static std::string normalizeAlgo(const char *raw) {
     return out;
 }
 
+static std::string digestToHex(const uint8_t *bytes, size_t len) {
+    static const char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(len * 2);
+    for (size_t i = 0; i < len; i++) {
+        out.push_back(kHex[(bytes[i] >> 4) & 0xf]);
+        out.push_back(kHex[bytes[i] & 0xf]);
+    }
+    return out;
+}
+
 static int l_crypt_hash(lua_State *L) {
     size_t len = 0;
     const char *data = gEnvLua.tolstring(L, 1, &len);
@@ -411,7 +422,7 @@ static int l_crypt_hash(lua_State *L) {
     } else {
         return envRaiseError(L, "unsupported hash algorithm");
     }
-    std::string hex = envHashSHA384Hex(digest, dlen);
+    std::string hex = digestToHex(digest, dlen);
     gEnvLua.pushlstring(L, hex.data(), hex.size());
     return 1;
 }
@@ -793,66 +804,84 @@ static int l_getcustomasset(lua_State *L) {
     return 1;
 }
 
-static int l_readGameIds(lua_State *L) {
-    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
-    int gType = gEnvLua.type(L, -1);
-    if (gType != AETHERIC_LUA_TUSERDATA && gType != AETHERIC_LUA_TTABLE) {
-        return 0;
+static bool isLuarmorHost(NSString *urlStr) {
+    NSURL *u = [NSURL URLWithString:urlStr ?: @""];
+    NSString *host = u.host.lowercaseString;
+    if (!host || host.length == 0) {
+        return false;
     }
-    int gIdx = gEnvLua.gettop(L);
-    gEnvLua.getfield(L, gIdx, "JobId");
-    gEnvLua.getfield(L, gIdx, "PlaceId");
-    return 2;
+    return [host isEqualToString:@"luarmor.net"] || [host hasSuffix:@".luarmor.net"];
 }
 
-static void populateDefaultRequestHeaders(lua_State *L, NSMutableDictionary<NSString *, NSString *> *headers) {
-    auto hasHeaderCI = [&](NSString *target) -> BOOL {
-        for (NSString *k in headers) {
-            if ([k caseInsensitiveCompare:target] == NSOrderedSame) {
-                return YES;
+static NSString *fallbackSessionUuid(void) {
+    static NSString *cached = nil;
+    if (!cached) {
+        cached = [[NSUUID UUID] UUIDString];
+    }
+    return cached;
+}
+
+static void readGameSessionIds(lua_State *L, NSString * __autoreleasing *outGameId, int64_t *outPlaceId) {
+    NSString *jobId = nil;
+    int64_t placeId = 0;
+    int savedTop = gEnvLua.gettop(L);
+    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA || gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int gameIdx = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, gameIdx, "JobId");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            const char *js = gEnvLua.tolstring(L, -1, nullptr);
+            if (js && js[0] != '\0') {
+                jobId = [NSString stringWithUTF8String:js];
             }
         }
-        return NO;
-    };
-
-    if (!hasHeaderCI(@"User-Agent")) {
-        headers[@"User-Agent"] = @"Aetheric/1.01";
+        gEnvLua.settop(L, gameIdx);
+        gEnvLua.getfield(L, gameIdx, "PlaceId");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER) {
+            placeId = static_cast<int64_t>(gEnvLua.tonumberx(L, -1, nullptr));
+        }
     }
-    if (!hasHeaderCI(@"Aetheric-Fingerprint")) {
+    gEnvLua.settop(L, savedTop);
+    if (!jobId || jobId.length == 0) {
+        jobId = fallbackSessionUuid();
+    }
+    if (outGameId) *outGameId = jobId;
+    if (outPlaceId) *outPlaceId = placeId;
+}
+
+static NSMutableDictionary<NSString *, NSString *> *buildSessionHttpHeaders(lua_State *L, NSString *urlStr) {
+    NSString *gameId = nil;
+    int64_t placeId = 0;
+    readGameSessionIds(L, &gameId, &placeId);
+    NSString *sessionJson = [NSString stringWithFormat:@"{\"GameId\":\"%@\",\"PlaceId\":%lld}", gameId, placeId];
+    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    headers[@"Roblox-Game-Id"] = gameId;
+    headers[@"Roblox-Session-Id"] = sessionJson;
+    if (isLuarmorHost(urlStr)) {
+        headers[@"User-Agent"] = @"Seliware/1.0";
+        headers[@"Seliware-Fingerprint"] = envPersistentHWID();
+    } else {
+        headers[@"User-Agent"] = @"Aetheric/1.01";
         headers[@"Aetheric-Fingerprint"] = envPersistentHWID();
     }
+    return headers;
+}
 
-    if (L && gEnvLua.pushcclosurek && gEnvLua.gettop && gEnvLua.settop) {
-        int savedTop = gEnvLua.gettop(L);
-        gEnvLua.pushcclosurek(L, l_readGameIds, "readGameIds", 0, nullptr);
-        if (envSafePCall(L, 0, 2, 0) == 0 && gEnvLua.gettop(L) >= savedTop + 2) {
-            NSString *jobId = nil;
-            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING) {
-                size_t jlen = 0;
-                const char *jc = gEnvLua.tolstring(L, -2, &jlen);
-                if (jc && jlen > 0) {
-                    jobId = [[NSString alloc] initWithBytes:jc length:jlen encoding:NSUTF8StringEncoding];
-                }
-            }
-            int64_t placeId = 0;
-            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNUMBER && gEnvLua.tonumberx) {
-                int isnum = 0;
-                double pnum = gEnvLua.tonumberx(L, -1, &isnum);
-                if (isnum && pnum > 0) {
-                    placeId = static_cast<int64_t>(pnum);
-                }
-            }
-            if (jobId.length > 0) {
-                if (!hasHeaderCI(@"Roblox-Game-Id")) {
-                    headers[@"Roblox-Game-Id"] = jobId;
-                }
-                if (!hasHeaderCI(@"Roblox-Session-Id")) {
-                    headers[@"Roblox-Session-Id"] = [NSString stringWithFormat:@"{\"GameId\":\"%@\",\"PlaceId\":%lld}", jobId, placeId];
-                }
-            }
-        }
-        gEnvLua.settop(L, savedTop);
+static void setHeaderCaseInsensitive(NSMutableDictionary<NSString *, NSString *> *headers, NSString *key, NSString *value) {
+    if (!headers || !key || !value) {
+        return;
     }
+    NSString *existingMatch = nil;
+    for (NSString *existing in headers) {
+        if ([existing caseInsensitiveCompare:key] == NSOrderedSame) {
+            existingMatch = existing;
+            break;
+        }
+    }
+    if (existingMatch && ![existingMatch isEqualToString:key]) {
+        [headers removeObjectForKey:existingMatch];
+    }
+    headers[key] = value;
 }
 
 static int l_request(lua_State *L) {
@@ -888,7 +917,7 @@ static int l_request(lua_State *L) {
     }
     gEnvLua.settop(L, -2);
 
-    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, urlStr);
     gEnvLua.getfield(L, 1, "Headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
         int hIdx = gEnvLua.gettop(L);
@@ -902,7 +931,7 @@ static int l_request(lua_State *L) {
                     NSString *hk = [[NSString alloc] initWithBytes:k length:kLen encoding:NSUTF8StringEncoding];
                     NSString *hv = [[NSString alloc] initWithBytes:v length:vLen encoding:NSUTF8StringEncoding];
                     if (hk && hv) {
-                        headers[hk] = hv;
+                        setHeaderCaseInsensitive(headers, hk, hv);
                     }
                 }
             }
@@ -910,7 +939,6 @@ static int l_request(lua_State *L) {
         }
     }
     gEnvLua.settop(L, -2);
-    populateDefaultRequestHeaders(L, headers);
 
     NSString *body = nil;
     gEnvLua.getfield(L, 1, "Body");
@@ -961,8 +989,7 @@ static int l_httpget(lua_State *L) {
         return envRaiseError(L, "HttpGet expects a url string");
     }
     NSString *url = [[NSString alloc] initWithBytes:urlC length:len encoding:NSUTF8StringEncoding];
-    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
-    populateDefaultRequestHeaders(L, headers);
+    NSDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:headers body:nil];
     if (!resp.success) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
@@ -1001,9 +1028,8 @@ static int l_httppost(lua_State *L) {
             ctype = [[NSString alloc] initWithBytes:cc length:clen encoding:NSUTF8StringEncoding] ?: ctype;
         }
     }
-    NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
     headers[@"Content-Type"] = ctype;
-    populateDefaultRequestHeaders(L, headers);
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"POST" headers:headers body:bodyStr];
     if (!resp.success) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
@@ -1125,7 +1151,26 @@ static int l_websocket_connect(lua_State *L) {
         return envRaiseError(L, "WebSocket.connect expects a url string");
     }
     NSString *url = [[NSString alloc] initWithBytes:urlC length:len encoding:NSUTF8StringEncoding];
-    AethericWebSocketClient *client = [AethericWebSocketClient connectToURLString:url headers:nil];
+    NSMutableDictionary<NSString *, NSString *> *wsHeaders = buildSessionHttpHeaders(L, url);
+    if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TTABLE) {
+        gEnvLua.pushnil(L);
+        while (gEnvLua.next(L, 2) != 0) {
+            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+                size_t kLen = 0, vLen = 0;
+                const char *k = gEnvLua.tolstring(L, -2, &kLen);
+                const char *v = gEnvLua.tolstring(L, -1, &vLen);
+                if (k && v) {
+                    NSString *hk = [[NSString alloc] initWithBytes:k length:kLen encoding:NSUTF8StringEncoding];
+                    NSString *hv = [[NSString alloc] initWithBytes:v length:vLen encoding:NSUTF8StringEncoding];
+                    if (hk && hv) {
+                        setHeaderCaseInsensitive(wsHeaders, hk, hv);
+                    }
+                }
+            }
+            gEnvLua.settop(L, -2);
+        }
+    }
+    AethericWebSocketClient *client = [AethericWebSocketClient connectToURLString:url headers:wsHeaders];
     if (!client) {
         return envRaiseError(L, "WebSocket connection failed");
     }

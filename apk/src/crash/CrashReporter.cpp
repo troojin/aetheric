@@ -1,4 +1,5 @@
 #include "crash/CrashReporter.h"
+#include "common/Log.h"
 #include "fs/VirtualFS.h"
 #include "network/Networking.h"
 
@@ -19,7 +20,7 @@
 namespace {
 
 static constexpr const char *kCrashWebhookUrl =
-    "https://discord.com/api/webhooks/1582761968518041620/mSHWY1EJbN1DyORdH5xnlyLkuXTzoIbHj4FtuRd3PJ6pPkbLJJ0sLfBja7LZ-6kRw7Ld";
+    "https://discord.com/api/webhooks/1584313841540538419/cmaJ_3_v85C7_MSXlf7OZmLm5nC3kJRXZBHS5JaiMt0WB54Cd9aSx0LO6eAEOHXTH1Lp";
 
 char gCrashPath[512] = {};
 char gStatePath[512] = {};
@@ -318,6 +319,7 @@ void AethericCrashReporter::install() {
         sigaction(s, &sa, nullptr);
     }
     atexit(onExitCheck);
+    AETH_LOGI("CrashReporter::install: armed base=0x%llx crashPath=%s", static_cast<unsigned long long>(gAethericBase), gCrashPath);
 }
 
 void AethericCrashReporter::rearm() {

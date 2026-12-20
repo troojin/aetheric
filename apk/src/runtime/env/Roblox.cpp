@@ -2766,9 +2766,11 @@ static void ensureRobloxLogCapture(lua_State *L) {
         return;
     }
     const auto *off = gEnvLua.offsets;
+    if (gEnvLua.set_identity) {
+        gEnvLua.set_identity(co, 8);
+    }
     uint8_t *extra = reinterpret_cast<uint8_t *>(gEnvLua.getthreaddata ? gEnvLua.getthreaddata(co) : nullptr);
     if (extra) {
-        *reinterpret_cast<uint32_t *>(extra + off->extraIdentity) = 8;
         *reinterpret_cast<uint64_t *>(extra + off->extraCapabilities) = AETHERIC_FULL_CAPS;
         *reinterpret_cast<void **>(extra + off->extraScript) = nullptr;
         *reinterpret_cast<void **>(extra + off->extraScript + 8) = nullptr;
@@ -2902,12 +2904,15 @@ static void ensureAntiAfk(lua_State *L) {
         gEnvLua.settop(L, savedTop);
         return;
     }
+    if (gEnvLua.set_identity) {
+        gEnvLua.set_identity(co, 8);
+    }
     if (gEnvLua.getthreaddata) {
         void *extra = gEnvLua.getthreaddata(co);
         if (extra) {
-            *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(extra) + 0x30) = 8;
-            *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(extra) + 0x38) = AETHERIC_FULL_CAPS;
-            *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(extra) + 0x48) = AETHERIC_FULL_CAPS;
+            *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(extra) + off->extraCapabilities) = AETHERIC_FULL_CAPS;
+            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(extra) + off->extraScript) = nullptr;
+            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(extra) + off->extraScript + 8) = nullptr;
         }
     }
     gEnvLua.getfield(co, AETHERIC_LUA_GLOBALSINDEX, "game");

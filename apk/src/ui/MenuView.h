@@ -12,7 +12,9 @@ public:
     static void hideMenu();
     static void toggleMenu();
     static void unloadMenu();
+    static void setOverlayVisible(bool visible);
     static void appendLog(const std::string &line);
+    static void appendLog(const std::string &summary, const std::string &fullDetail);
     static void appendRobloxLog(const std::string &line);
     static void showPendingCrashAlert(const std::string &report);
     static void showToast(const std::string &message);

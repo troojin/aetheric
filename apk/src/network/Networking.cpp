@@ -60,7 +60,13 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
     jmethodID getErr = env->GetMethodID(httpCls, "getErrorStream", "()Ljava/io/InputStream;");
     jmethodID disconn = env->GetMethodID(httpCls, "disconnect", "()V");
 
-    jstring jMethod = env->NewStringUTF(method.empty() ? "GET" : method.c_str());
+    std::string upperMethod = method.empty() ? "GET" : method;
+    for (char &ch : upperMethod) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<char>(ch - 'a' + 'A');
+        }
+    }
+    jstring jMethod = env->NewStringUTF(upperMethod.c_str());
     env->CallVoidMethod(conn, setMethod, jMethod);
     env->CallVoidMethod(conn, setConnTo, 8000);
     env->CallVoidMethod(conn, setReadTo, 8000);
