@@ -93,17 +93,23 @@ struct RawTValue {
 
 static_assert(sizeof(RawTValue) == 16, "RawTValue must be 16 bytes");
 
+struct QueuedScript {
+    std::string preview;
+    std::string bytecode;
+};
+
 ResolvedAPI gAPI;
 AethericLuaAPI gEnvAPI;
 lua_State *gRegisteredEnvState = nullptr;
 std::string gLastAttachDiag;
 std::mutex gBridgeLock;
-std::vector<std::string> gExecQueue;
+std::vector<QueuedScript> gExecQueue;
 
 void *gLastJob = nullptr;
 void *gScriptContext = nullptr;
 lua_State *gGlobalState = nullptr;
 bool gAttached = false;
+bool gExecBusy = false;
 bool gPendingRetryScheduled = false;
 int64_t gLastGameStepMs = 0;
 std::unordered_map<lua_State *, uint32_t> gThreadIdentities;
@@ -1380,18 +1386,11 @@ void ensureEnvRegistered(lua_State *baseState, void *sc) {
     ModMenuManager::appendLog("Executor environment ready");
 }
 
-void executeOneOnVMThread(lua_State *baseState, const std::string &resolvedSource) {
-    if (!baseState || resolvedSource.empty()) return;
-    AethericCrashReporter::setLastExec(resolvedSource);
-    AethericCrashReporter::setBreadcrumb("execute:compile");
-
-    std::string bytecode;
-    std::string compileErr;
-    if (!compileForRoblox(resolvedSource.data(), resolvedSource.size(), bytecode, compileErr)) {
-        ModMenuManager::appendLog("Error: Script syntax error " + (compileErr.empty() ? std::string("compile error") : compileErr));
-        return;
+void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
+    if (!baseState || item.bytecode.empty()) return;
+    if (!item.preview.empty()) {
+        AethericCrashReporter::setLastExec(item.preview);
     }
-
     int savedTop = gAPI.luaGetTop(baseState);
     lua_State *co = gAPI.luaNewThread ? gAPI.luaNewThread(baseState) : baseState;
     if (!co) {
@@ -1418,7 +1417,7 @@ void executeOneOnVMThread(lua_State *baseState, const std::string &resolvedSourc
     AethericAttachThreadEnv(co);
 
     AethericCrashReporter::setBreadcrumb("execute:load");
-    int loadStatus = bridgeDeserializeBytecode(co, "=Aetheric", bytecode.data(), bytecode.size(), 0);
+    int loadStatus = bridgeDeserializeBytecode(co, "=Aetheric", item.bytecode.data(), item.bytecode.size(), 0);
     if (loadStatus != 0) {
         gAPI.luaSetTop(co, 0);
         gAPI.luaSetTop(baseState, savedTop);
@@ -1491,7 +1490,7 @@ int AethericScriptBridge::checkSessionHealth() {
     {
         std::lock_guard<std::mutex> lock(gBridgeLock);
         if (!resolveRobloxLib()) return 0;
-        if (gAttached && gLastGameStepMs > 0 && (nowSteadyMs() - gLastGameStepMs) > 3000) {
+        if (gAttached && !gExecBusy && gLastGameStepMs > 0 && (nowSteadyMs() - gLastGameStepMs) > 10000) {
             detachLocked(false);
             timedOutSession = true;
         } else {
@@ -1525,8 +1524,18 @@ bool AethericScriptBridge::executeSource(const std::string &source, std::string 
             ModMenuManager::appendLog("Error: " + (fetchErr.empty() ? std::string("HTTP fetch failed") : fetchErr));
             return;
         }
+        AethericCrashReporter::setBreadcrumb("execute:compile");
+        std::string bytecode;
+        std::string compileErr;
+        if (!compileForRoblox(resolved.data(), resolved.size(), bytecode, compileErr)) {
+            ModMenuManager::appendLog("Error: Script syntax error " + (compileErr.empty() ? std::string("compile error") : compileErr));
+            return;
+        }
+        QueuedScript item;
+        item.preview = resolved.substr(0, 160);
+        item.bytecode = std::move(bytecode);
         std::lock_guard<std::mutex> lock(gBridgeLock);
-        gExecQueue.push_back(std::move(resolved));
+        gExecQueue.push_back(std::move(item));
     }).detach();
     return true;
 }
@@ -1617,7 +1626,8 @@ void AethericScriptBridge::onStep(void *job) {
         return;
     }
 
-    std::string nextScript;
+    QueuedScript nextScript;
+    bool hasNextScript = false;
     bool newlyAttached = false;
     {
         std::lock_guard<std::mutex> lock(gBridgeLock);
@@ -1634,6 +1644,8 @@ void AethericScriptBridge::onStep(void *job) {
         if (!gExecQueue.empty()) {
             nextScript = std::move(gExecQueue.front());
             gExecQueue.erase(gExecQueue.begin());
+            hasNextScript = true;
+            gExecBusy = true;
         }
     }
 
@@ -1646,8 +1658,13 @@ void AethericScriptBridge::onStep(void *job) {
     ensureEnvRegistered(L, sc);
     AethericCrashReporter::setBreadcrumb("whsj:pump_frame");
     AethericPumpEnvFrame(L);
-    if (!nextScript.empty()) {
+    if (hasNextScript) {
         executeOneOnVMThread(L, nextScript);
+    }
+    {
+        std::lock_guard<std::mutex> lock(gBridgeLock);
+        gExecBusy = false;
+        gLastGameStepMs = nowSteadyMs();
     }
     AethericCrashReporter::setBreadcrumb("whsj:idle");
     gInExec = false;
