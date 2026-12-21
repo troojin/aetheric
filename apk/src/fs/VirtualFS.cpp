@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -82,6 +83,28 @@ bool removeRecursive(const std::string &path) {
     return rmdir(path.c_str()) == 0;
 }
 
+std::string detectInitialRootPath() {
+    char cmd[256] = {};
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+        close(fd);
+        if (n > 0) {
+            cmd[n] = '\0';
+            std::string pkg(cmd);
+            size_t colon = pkg.find(':');
+            if (colon != std::string::npos) pkg.resize(colon);
+            if (!pkg.empty()) {
+                std::string u0 = "/data/user/0/" + pkg + "/files";
+                if (access(u0.c_str(), W_OK) == 0) return u0 + "/Aetheric";
+                std::string dd = "/data/data/" + pkg + "/files";
+                if (access(dd.c_str(), W_OK) == 0) return dd + "/Aetheric";
+            }
+        }
+    }
+    return "/data/data/com.troojin.aetheric.apk/files/Aetheric";
+}
+
 }
 
 AethericVirtualFS &AethericVirtualFS::shared() {
@@ -89,7 +112,7 @@ AethericVirtualFS &AethericVirtualFS::shared() {
     return inst;
 }
 
-AethericVirtualFS::AethericVirtualFS() : mRoot("/data/data/com.troojin.aetheric.apk/files/Aetheric") {
+AethericVirtualFS::AethericVirtualFS() : mRoot(detectInitialRootPath()) {
     ensureDefaultStructure();
 }
 

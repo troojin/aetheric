@@ -37,6 +37,11 @@ static volatile uint32_t gIdlePumpsSinceStage = 0;
 static bool gHasExecuted = false;
 static volatile sig_atomic_t gCrashHandling = 0;
 static volatile sig_atomic_t gInForeground = 1;
+static volatile uint64_t gLastMainAckMs = 0;
+static volatile uint64_t gLastVmPumpMs = 0;
+static volatile sig_atomic_t gInSession = 0;
+static volatile sig_atomic_t gFreezeWritten = 0;
+static BOOL gCrashAlertActive = NO;
 
 static uintptr_t gModMenuBase = 0;
 static uintptr_t gModMenuEnd = 0;
@@ -52,6 +57,10 @@ static uint64_t nowNs(void) {
     struct timespec ts = {};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+static uint64_t nowMs(void) {
+    return nowNs() / 1000000ULL;
 }
 
 static void refreshImageRanges(void) {
@@ -305,6 +314,77 @@ static void clearStageFile(void) {
     if (gStagePath[0] != '\0') {
         unlink(gStagePath);
     }
+}
+
+static void writeFreezeReport(const char *kind, uint64_t hangMs) {
+    if (gCrashPath[0] == '\0' || gCrashHandling) {
+        return;
+    }
+    refreshImageRanges();
+    char buf[4096];
+    size_t pos = 0;
+    const size_t cap = sizeof(buf);
+    buf[0] = '\0';
+    pos = appendStr(buf, pos, cap, "App Freeze / Hang Detected\nKind: ");
+    pos = appendStr(buf, pos, cap, kind ? kind : "Hang");
+    pos = appendStr(buf, pos, cap, " (");
+    pos = appendU64(buf, pos, cap, hangMs);
+    pos = appendStr(buf, pos, cap, "ms)\nBreadcrumb: ");
+    pos = appendStr(buf, pos, cap, gBreadcrumb);
+    pos = appendStr(buf, pos, cap, "\nLastExec: ");
+    pos = appendStr(buf, pos, cap, gLastExec);
+    pos = appendStr(buf, pos, cap, "\nModMenuBase: ");
+    pos = appendHex(buf, pos, cap, gModMenuBase);
+    pos = appendStr(buf, pos, cap, "\nRobloxLibBase: ");
+    pos = appendHex(buf, pos, cap, gRobloxLibBase);
+    pos = appendStr(buf, pos, cap, "\nMainExecBase: ");
+    pos = appendHex(buf, pos, cap, gMainExecBase);
+    pos = appendStr(buf, pos, cap, "\n");
+    pos = appendMemoryAndUptime(buf, pos, cap);
+    pos = appendTrailAndLogs(buf, pos, cap);
+    writeFileRaw(gCrashPath, buf, pos);
+    gFreezeWritten = 1;
+}
+
+static void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs, uint64_t vmIdleThresholdMs) {
+    if (gFreezeWritten || gCrashHandling) {
+        return;
+    }
+    uint64_t cur = nowMs();
+    uint64_t mainAck = __atomic_load_n(&gLastMainAckMs, __ATOMIC_RELAXED);
+    uint64_t uiHang = (mainAck > 0 && cur > mainAck) ? (cur - mainAck) : 0;
+    if (uiHang >= uiThresholdMs) {
+        writeFreezeReport("UI Main Thread Hang", uiHang);
+        return;
+    }
+    bool inSess = (__atomic_load_n(&gInSession, __ATOMIC_RELAXED) != 0);
+    if (!inSess) {
+        return;
+    }
+    uint64_t vmPump = __atomic_load_n(&gLastVmPumpMs, __ATOMIC_RELAXED);
+    uint64_t vmHang = (vmPump > 0 && cur > vmPump) ? (cur - vmPump) : 0;
+    bool inExec = (strncmp(gBreadcrumb, "execute:", 8) == 0 && strcmp(gBreadcrumb, "execute:done") != 0);
+    uint64_t lim = inExec ? vmExecThresholdMs : vmIdleThresholdMs;
+    if (vmHang >= lim) {
+        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang);
+    }
+}
+
+static void *freezeWatchdogThread(void *arg) {
+    (void)arg;
+    __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+    while (true) {
+        usleep(1000000);
+        if (!gInForeground || gCrashHandling) {
+            __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+            continue;
+        }
+        checkFreezeState(4500ULL, 9000ULL, 10000ULL);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+        });
+    }
+    return nullptr;
 }
 
 static const char *signalName(int sig) {
@@ -746,13 +826,18 @@ static void postWebhookWithAvatar(NSString *report,
             embed[@"thumbnail"] = @{@"url": avatarUrl};
         }
         embed[@"author"] = author;
+    } else {
+        embed[@"author"] = @{@"name": @"Unknown"};
+        [fields insertObject:@{@"name": @"Roblox Account", @"value": @"Unknown", @"inline": @NO} atIndex:0];
     }
 
-    NSMutableDictionary *discordEmbed = [NSMutableDictionary dictionaryWithDictionary:@{
-        @"title": @"Discord Account",
-        @"color": @(0x5865F2)
-    }];
-    if (discordUsername.length > 0 || discordDisplayName.length > 0 || discordUserId.length > 0) {
+    BOOL hasDiscord = (discordUsername.length > 0 || discordDisplayName.length > 0 || discordUserId.length > 0);
+    NSMutableArray *embeds = [NSMutableArray arrayWithObject:embed];
+    if (hasDiscord) {
+        NSMutableDictionary *discordEmbed = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"title": @"Discord Account",
+            @"color": @(0x5865F2)
+        }];
         NSString *dLabel = (discordDisplayName.length > 0 && discordUsername.length > 0 && ![discordDisplayName isEqualToString:discordUsername])
             ? [NSString stringWithFormat:@"%@ (@%@)", discordDisplayName, discordUsername]
             : (discordUsername.length > 0 ? [NSString stringWithFormat:@"@%@", discordUsername] : (discordDisplayName.length > 0 ? discordDisplayName : [NSString stringWithFormat:@"User %@", discordUserId]));
@@ -779,11 +864,10 @@ static void postWebhookWithAvatar(NSString *report,
         if (dFields.count > 0) {
             discordEmbed[@"fields"] = dFields;
         }
-    } else {
-        discordEmbed[@"description"] = @"Not signed in";
+        [embeds addObject:discordEmbed];
     }
 
-    NSDictionary *payload = @{@"embeds": @[embed, discordEmbed]};
+    NSDictionary *payload = @{@"embeds": embeds};
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) {
         return;
@@ -882,6 +966,9 @@ static void sendCrashReportToWebhook(NSString *report) {
 }
 
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
+    if (gCrashAlertActive) {
+        return;
+    }
     UIViewController *vc = findTopViewController();
     if (!vc) {
         if (retriesLeft > 0) {
@@ -892,6 +979,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
 
+    gCrashAlertActive = YES;
     NSString *preview = report.length > 1100 ? [[report substringToIndex:1100] stringByAppendingString:@"\n..."] : report;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Aetheric Crash Detected"
                                                                    message:preview
@@ -899,6 +987,8 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     [alert addAction:[UIAlertAction actionWithTitle:@"Send Crash Report"
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction *action) {
+        gCrashAlertActive = NO;
+        gFreezeWritten = 0;
         sendCrashReportToWebhook(report);
         if (gCrashPath[0] != '\0') {
             unlink(gCrashPath);
@@ -938,11 +1028,16 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
             gInForeground = 1;
+            __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
             refreshImageRanges();
             installSignalAndMachHandlers();
             [self setBreadcrumb:"app:active"];
+            if (gFreezeWritten) {
+                [self presentPendingCrashAlertIfNeeded];
+            }
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+            checkFreezeState(3000ULL, 4000ULL, 7000ULL);
             gInForeground = 0;
             clearStageFile();
         }];
@@ -950,6 +1045,11 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
             gInForeground = 0;
             clearStageFile();
         }];
+
+        pthread_t wdThread = nullptr;
+        if (pthread_create(&wdThread, nullptr, freezeWatchdogThread, nullptr) == 0 && wdThread) {
+            pthread_detach(wdThread);
+        }
     });
 }
 
@@ -963,10 +1063,20 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
     strlcpy(gBreadcrumb, tag, sizeof(gBreadcrumb));
+    if (strcmp(tag, "session:ended") == 0) {
+        __atomic_store_n(&gInSession, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&gLastVmPumpMs, 0, __ATOMIC_RELAXED);
+    } else if (strcmp(tag, "session:started") == 0) {
+        __atomic_store_n(&gInSession, 1, __ATOMIC_RELAXED);
+    }
     if (strcmp(tag, "whsj:register_env") == 0 || strcmp(tag, "whsj:pump_frame") == 0) {
+        __atomic_store_n(&gInSession, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&gLastVmPumpMs, nowMs(), __ATOMIC_RELAXED);
         return;
     }
     if (strcmp(tag, "whsj:idle") == 0) {
+        __atomic_store_n(&gInSession, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&gLastVmPumpMs, nowMs(), __ATOMIC_RELAXED);
         uint32_t cnt = ++gIdlePumpsSinceStage;
         if (cnt <= 10u || (cnt % 60u) == 0u) {
             rearmMachIfStolen();

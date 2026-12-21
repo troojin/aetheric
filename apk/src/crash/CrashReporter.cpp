@@ -7,11 +7,14 @@
 #include <dlfcn.h>
 #include <exception>
 #include <fcntl.h>
+#include <jni.h>
 #include <mutex>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -29,9 +32,16 @@ char gLastExec[256] = "none";
 uintptr_t gRobloxBase = 0;
 uintptr_t gAethericBase = 0;
 volatile sig_atomic_t gCrashHandling = 0;
+volatile sig_atomic_t gInForeground = 1;
+bool gInstalled = false;
 uint64_t gStartMs = 0;
 uint64_t gStageStartMs = 0;
 uint64_t gIdlePumps = 0;
+volatile uint64_t gLastMainAckMs = 0;
+volatile uint64_t gLastVmPumpMs = 0;
+volatile sig_atomic_t gInSession = 0;
+volatile sig_atomic_t gFreezeWritten = 0;
+bool gWatchdogRunning = false;
 
 struct TrailEntry {
     uint64_t tMs;
@@ -51,6 +61,10 @@ std::mutex gAccountMutex;
 std::string gRbxUsername;
 std::string gRbxDisplayName;
 int64_t gRbxUserId = 0;
+std::string gDiscordUsername;
+std::string gDiscordDisplayName;
+std::string gDiscordUserId;
+std::string gDiscordAvatarUrl;
 
 uint64_t nowMs() {
     struct timespec ts {};
@@ -247,7 +261,7 @@ void terminateHandler() {
 }
 
 void onExitCheck(void) {
-    if (gCrashHandling) {
+    if (gCrashHandling || !gInForeground) {
         return;
     }
     int fd = open(gStatePath, O_RDONLY);
@@ -255,7 +269,7 @@ void onExitCheck(void) {
         close(fd);
         int cfd = open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (cfd >= 0) {
-            writeStr(cfd, "Silent Force-Close (no signal caught)\nStage: ");
+            writeStr(cfd, "Silent Force-Close (no signal/Java exception caught)\nStage: ");
             writeStr(cfd, gBreadcrumb);
             writeStr(cfd, "\nLastExec: ");
             writeStr(cfd, gLastExec);
@@ -268,6 +282,211 @@ void onExitCheck(void) {
         }
         unlink(gStatePath);
     }
+}
+
+void ensureParentDir(const char *path) {
+    if (!path) return;
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+}
+
+std::string resolveEarlyWorkspaceDir() {
+    char cmd[256] = {};
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+        close(fd);
+        if (n > 0) {
+            cmd[n] = '\0';
+            std::string pkg(cmd);
+            size_t colon = pkg.find(':');
+            if (colon != std::string::npos) pkg.resize(colon);
+            if (!pkg.empty()) {
+                std::string u0 = "/data/user/0/" + pkg + "/files";
+                if (access(u0.c_str(), W_OK) == 0) {
+                    return u0 + "/Aetheric/workspace";
+                }
+                std::string dd = "/data/data/" + pkg + "/files";
+                if (access(dd.c_str(), W_OK) == 0) {
+                    return dd + "/Aetheric/workspace";
+                }
+            }
+        }
+    }
+    return AethericVirtualFS::shared().workspacePath();
+}
+
+std::string extractJsonString(const std::string &json, const char *key) {
+    if (json.empty() || !key) return "";
+    std::string needle = std::string("\"") + key + "\":";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return "";
+    pos += needle.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) pos++;
+    if (pos >= json.size()) return "";
+    if (json[pos] == '"') {
+        pos++;
+        std::string out;
+        while (pos < json.size() && json[pos] != '"') {
+            if (json[pos] == '\\' && pos + 1 < json.size()) {
+                pos++;
+            }
+            out.push_back(json[pos++]);
+        }
+        return out;
+    }
+    if (json.compare(pos, 4, "null") == 0) return "";
+    size_t end = pos;
+    while (end < json.size() && json[end] != ',' && json[end] != '}' && json[end] != ' ') end++;
+    return json.substr(pos, end - pos);
+}
+
+std::string resolveDiscordAvatarUrl(const std::string &uid, const std::string &avatarRaw, const std::string &avatarUrl) {
+    if (avatarUrl.rfind("http", 0) == 0) {
+        return avatarUrl;
+    }
+    if (!avatarRaw.empty()) {
+        if (avatarRaw.rfind("http", 0) == 0) return avatarRaw;
+        if (!uid.empty()) {
+            const char *ext = (avatarRaw.rfind("a_", 0) == 0) ? "gif" : "png";
+            return "https://cdn.discordapp.com/avatars/" + uid + "/" + avatarRaw + "." + ext + "?size=256";
+        }
+    }
+    if (!uid.empty()) {
+        unsigned long long num = strtoull(uid.c_str(), nullptr, 10);
+        if (num > 0) {
+            return "https://cdn.discordapp.com/embed/avatars/" + std::to_string((num >> 22) % 6ULL) + ".png";
+        }
+    }
+    return "";
+}
+
+void readDiscordPrefsFromJni(std::string &tok, std::string &uname, std::string &dname, std::string &uid, std::string &av) {
+    JavaVM *vm = AethericNetworking::javaVM();
+    if (!vm) return;
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+        attached = true;
+    }
+    jclass atCls = env->FindClass("android/app/ActivityThread");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); atCls = nullptr; }
+    jobject app = nullptr;
+    if (atCls) {
+        jmethodID curMid = env->GetStaticMethodID(atCls, "currentApplication", "()Landroid/app/Application;");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); curMid = nullptr; }
+        if (curMid) app = env->CallStaticObjectMethod(atCls, curMid);
+        if (env->ExceptionCheck()) { env->ExceptionClear(); app = nullptr; }
+        env->DeleteLocalRef(atCls);
+    }
+    if (app) {
+        jclass ctxCls = env->GetObjectClass(app);
+        jmethodID spMid = ctxCls ? env->GetMethodID(ctxCls, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;") : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); spMid = nullptr; }
+        jstring pName = spMid ? env->NewStringUTF("aetheric_menu_prefs") : nullptr;
+        jobject sp = (spMid && pName) ? env->CallObjectMethod(app, spMid, pName, 0) : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); sp = nullptr; }
+        if (pName) env->DeleteLocalRef(pName);
+        if (ctxCls) env->DeleteLocalRef(ctxCls);
+        if (sp) {
+            jclass spCls = env->GetObjectClass(sp);
+            jmethodID gsMid = spCls ? env->GetMethodID(spCls, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") : nullptr;
+            if (env->ExceptionCheck()) { env->ExceptionClear(); gsMid = nullptr; }
+            auto getPref = [&](const char *k) -> std::string {
+                if (!gsMid) return "";
+                jstring jk = env->NewStringUTF(k);
+                jstring jdef = env->NewStringUTF("");
+                jstring jv = reinterpret_cast<jstring>(env->CallObjectMethod(sp, gsMid, jk, jdef));
+                if (env->ExceptionCheck()) { env->ExceptionClear(); jv = nullptr; }
+                env->DeleteLocalRef(jk);
+                env->DeleteLocalRef(jdef);
+                std::string res;
+                if (jv) {
+                    const char *utf = env->GetStringUTFChars(jv, nullptr);
+                    if (utf) {
+                        res = utf;
+                        env->ReleaseStringUTFChars(jv, utf);
+                    }
+                    env->DeleteLocalRef(jv);
+                }
+                return res;
+            };
+            if (tok.empty()) tok = getPref("authToken");
+            if (uname.empty()) uname = getPref("authUsername");
+            if (uname.empty()) uname = getPref("authUser");
+            if (dname.empty()) dname = getPref("authDisplayName");
+            if (uid.empty()) uid = getPref("authUserId");
+            if (av.empty()) av = getPref("authAvatar");
+            if (spCls) env->DeleteLocalRef(spCls);
+            env->DeleteLocalRef(sp);
+        }
+        env->DeleteLocalRef(app);
+    }
+    if (attached) vm->DetachCurrentThread();
+}
+
+void writeFreezeReport(const char *kind, uint64_t hangMs) {
+    if (!gCrashPath[0] || gCrashHandling) return;
+    ensureParentDir(gCrashPath);
+    int fd = open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    writeStr(fd, "App Freeze / Hang Detected\nKind: ");
+    writeStr(fd, kind ? kind : "Hang");
+    writeStr(fd, " (");
+    writeDec(fd, hangMs);
+    writeStr(fd, "ms)\nBreadcrumb: ");
+    writeStr(fd, gBreadcrumb);
+    writeStr(fd, "\nLastExec: ");
+    writeStr(fd, gLastExec);
+    writeStr(fd, "\nAethericBase: ");
+    writeHex(fd, gAethericBase);
+    writeStr(fd, "\nRobloxBase: ");
+    writeHex(fd, gRobloxBase);
+    writeContextFooter(fd);
+    close(fd);
+    gFreezeWritten = 1;
+}
+
+void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs, uint64_t vmIdleThresholdMs) {
+    if (gFreezeWritten || gCrashHandling || !gCrashPath[0]) return;
+    uint64_t cur = nowMs();
+    uint64_t mainAck = __atomic_load_n(&gLastMainAckMs, __ATOMIC_RELAXED);
+    uint64_t uiHang = (mainAck > 0 && cur > mainAck) ? (cur - mainAck) : 0;
+    if (uiHang >= uiThresholdMs) {
+        writeFreezeReport("UI Main Thread Hang", uiHang);
+        return;
+    }
+    bool inSess = (__atomic_load_n(&gInSession, __ATOMIC_RELAXED) != 0);
+    if (!inSess) return;
+    uint64_t vmPump = __atomic_load_n(&gLastVmPumpMs, __ATOMIC_RELAXED);
+    uint64_t vmHang = (vmPump > 0 && cur > vmPump) ? (cur - vmPump) : 0;
+    bool inExec = (strncmp(gBreadcrumb, "execute:", 8) == 0 && strcmp(gBreadcrumb, "execute:done") != 0);
+    uint64_t lim = inExec ? vmExecThresholdMs : vmIdleThresholdMs;
+    if (vmHang >= lim) {
+        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang);
+    }
+}
+
+void *watchdogThreadMain(void *arg) {
+    (void)arg;
+    __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+    while (true) {
+        usleep(1000000);
+        if (!gInForeground || gCrashHandling) {
+            __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+            continue;
+        }
+        checkFreezeState(4500ULL, 9000ULL, 10000ULL);
+    }
+    return nullptr;
 }
 
 std::string jsonEscape(const std::string &s) {
@@ -297,11 +516,16 @@ std::string jsonEscape(const std::string &s) {
 }
 
 void AethericCrashReporter::install() {
-    gStartMs = nowMs();
-    gStageStartMs = gStartMs;
-    std::string ws = AethericVirtualFS::shared().workspacePath();
-    snprintf(gCrashPath, sizeof(gCrashPath), "%s/crash.txt", ws.c_str());
-    snprintf(gStatePath, sizeof(gStatePath), "%s/session.state", ws.c_str());
+    if (!gStartMs) {
+        gStartMs = nowMs();
+        gStageStartMs = gStartMs;
+    }
+    if (!gCrashPath[0]) {
+        std::string ws = resolveEarlyWorkspaceDir();
+        snprintf(gCrashPath, sizeof(gCrashPath), "%s/crash.txt", ws.c_str());
+        snprintf(gStatePath, sizeof(gStatePath), "%s/session.state", ws.c_str());
+        ensureParentDir(gCrashPath);
+    }
 
     Dl_info dl {};
     if (dladdr(reinterpret_cast<const void *>(&AethericCrashReporter::install), &dl) && dl.dli_fbase) {
@@ -318,11 +542,69 @@ void AethericCrashReporter::install() {
     for (int s : sigs) {
         sigaction(s, &sa, nullptr);
     }
-    atexit(onExitCheck);
+    if (!gInstalled) {
+        gInstalled = true;
+        atexit(onExitCheck);
+    }
+    if (!gWatchdogRunning) {
+        gWatchdogRunning = true;
+        __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+        pthread_t wd = 0;
+        if (pthread_create(&wd, nullptr, watchdogThreadMain, nullptr) == 0 && wd) {
+            pthread_detach(wd);
+        }
+    }
     AETH_LOGI("CrashReporter::install: armed base=0x%llx crashPath=%s", static_cast<unsigned long long>(gAethericBase), gCrashPath);
 }
 
+void AethericCrashReporter::setStorageDir(const std::string &workspaceDir) {
+    if (workspaceDir.empty()) return;
+    char newCrash[512];
+    char newState[512];
+    snprintf(newCrash, sizeof(newCrash), "%s/crash.txt", workspaceDir.c_str());
+    snprintf(newState, sizeof(newState), "%s/session.state", workspaceDir.c_str());
+    ensureParentDir(newCrash);
+    if (strcmp(gCrashPath, newCrash) != 0) {
+        if (gCrashPath[0]) {
+            int oldFd = open(gCrashPath, O_RDONLY);
+            if (oldFd >= 0) {
+                int newFd = open(newCrash, O_WRONLY | O_CREAT | O_EXCL, 0644);
+                if (newFd >= 0) {
+                    char buf[1024];
+                    ssize_t n = 0;
+                    while ((n = read(oldFd, buf, sizeof(buf))) > 0) (void)write(newFd, buf, static_cast<size_t>(n));
+                    close(newFd);
+                }
+                close(oldFd);
+                unlink(gCrashPath);
+            }
+        }
+        if (gStatePath[0]) {
+            unlink(gStatePath);
+        }
+        snprintf(gCrashPath, sizeof(gCrashPath), "%s", newCrash);
+        snprintf(gStatePath, sizeof(gStatePath), "%s", newState);
+        if (gInForeground) rearm();
+    }
+}
+
+void AethericCrashReporter::setInForeground(bool fg) {
+    if (fg) {
+        gInForeground = 1;
+        __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+        rearm();
+    } else {
+        checkFreezeState(3000ULL, 4000ULL, 7000ULL);
+        gInForeground = 0;
+        if (gStatePath[0]) {
+            unlink(gStatePath);
+        }
+    }
+}
+
 void AethericCrashReporter::rearm() {
+    if (!gStatePath[0]) return;
+    ensureParentDir(gStatePath);
     int fd = open(gStatePath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         writeStr(fd, gBreadcrumb);
@@ -363,6 +645,17 @@ void AethericCrashReporter::recordLog(const std::string &line) {
 
 void AethericCrashReporter::noteWhsjPump() {
     gIdlePumps++;
+    __atomic_store_n(&gInSession, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&gLastVmPumpMs, nowMs(), __ATOMIC_RELAXED);
+}
+
+void AethericCrashReporter::noteMainHeartbeat() {
+    __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
+}
+
+void AethericCrashReporter::setInSession(bool active) {
+    __atomic_store_n(&gInSession, active ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&gLastVmPumpMs, active ? nowMs() : 0, __ATOMIC_RELAXED);
 }
 
 void AethericCrashReporter::setRobloxAccount(const std::string &username, const std::string &displayName, int64_t userId) {
@@ -372,23 +665,75 @@ void AethericCrashReporter::setRobloxAccount(const std::string &username, const 
     gRbxUserId = userId;
 }
 
+void AethericCrashReporter::setDiscordAccount(const std::string &username, const std::string &displayName, const std::string &userId, const std::string &avatarUrl) {
+    std::lock_guard<std::mutex> lock(gAccountMutex);
+    gDiscordUsername = username;
+    gDiscordDisplayName = displayName;
+    gDiscordUserId = userId;
+    gDiscordAvatarUrl = avatarUrl;
+}
+
+void AethericCrashReporter::recordExternalCrash(const std::string &report) {
+    if (report.empty()) return;
+    if (!gCrashPath[0]) {
+        std::string ws = resolveEarlyWorkspaceDir();
+        snprintf(gCrashPath, sizeof(gCrashPath), "%s/crash.txt", ws.c_str());
+        snprintf(gStatePath, sizeof(gStatePath), "%s/session.state", ws.c_str());
+    }
+    ensureParentDir(gCrashPath);
+    gCrashHandling = 1;
+    int fd = open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        writeStr(fd, report.c_str());
+        writeStr(fd, "\nBreadcrumb: ");
+        writeStr(fd, gBreadcrumb);
+        writeStr(fd, "\nLastExec: ");
+        writeStr(fd, gLastExec);
+        writeStr(fd, "\nAethericBase: ");
+        writeHex(fd, gAethericBase);
+        writeStr(fd, "\nRobloxBase: ");
+        writeHex(fd, gRobloxBase);
+        writeContextFooter(fd);
+        close(fd);
+    }
+    if (gStatePath[0]) unlink(gStatePath);
+}
+
 std::string AethericCrashReporter::consumePendingCrashReport() {
     if (!gCrashPath[0]) {
-        std::string ws = AethericVirtualFS::shared().workspacePath();
+        std::string ws = resolveEarlyWorkspaceDir();
         snprintf(gCrashPath, sizeof(gCrashPath), "%s/crash.txt", ws.c_str());
-    }
-    int fd = open(gCrashPath, O_RDONLY);
-    if (fd < 0) {
-        return "";
+        snprintf(gStatePath, sizeof(gStatePath), "%s/session.state", ws.c_str());
     }
     std::string out;
-    char buf[1024];
-    ssize_t n = 0;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
-        out.append(buf, static_cast<size_t>(n));
+    int fd = open(gCrashPath, O_RDONLY);
+    if (fd >= 0) {
+        char buf[1024];
+        ssize_t n = 0;
+        while ((n = read(fd, buf, sizeof(buf))) > 0) {
+            out.append(buf, static_cast<size_t>(n));
+        }
+        close(fd);
+        unlink(gCrashPath);
     }
-    close(fd);
-    unlink(gCrashPath);
+    gFreezeWritten = 0;
+    if (out.empty() && gStatePath[0]) {
+        int sfd = open(gStatePath, O_RDONLY);
+        if (sfd >= 0) {
+            std::string st;
+            char buf[512];
+            ssize_t n = 0;
+            while ((n = read(sfd, buf, sizeof(buf))) > 0) {
+                st.append(buf, static_cast<size_t>(n));
+            }
+            close(sfd);
+            if (!st.empty()) {
+                out = "Silent Force-Close (no signal/Java exception caught)\nStage: " + st +
+                      "\nLastExec: " + std::string(gLastExec) + "\n";
+            }
+        }
+    }
+    if (gStatePath[0]) unlink(gStatePath);
     return out;
 }
 
@@ -406,11 +751,43 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
     std::string uname;
     std::string dname;
     int64_t uid = 0;
+    std::string dUser;
+    std::string dDisp;
+    std::string dId;
+    std::string dAv;
     {
         std::lock_guard<std::mutex> lock(gAccountMutex);
         uname = gRbxUsername;
         dname = gRbxDisplayName;
         uid = gRbxUserId;
+        dUser = gDiscordUsername;
+        dDisp = gDiscordDisplayName;
+        dId = gDiscordUserId;
+        dAv = gDiscordAvatarUrl;
+    }
+
+    std::string tok;
+    readDiscordPrefsFromJni(tok, dUser, dDisp, dId, dAv);
+    if (!tok.empty() && (dUser.empty() || dDisp.empty() || dId.empty() || dAv.empty())) {
+        std::map<std::string, std::string> authHdrs;
+        authHdrs["Authorization"] = "Bearer " + tok;
+        auto meResp = AethericNetworking::performRequest("https://api.aethericed.xyz/auth/me", "GET", authHdrs, "");
+        if (meResp.success && !meResp.body.empty()) {
+            if (dId.empty()) dId = extractJsonString(meResp.body, "user_id");
+            if (dId.empty()) dId = extractJsonString(meResp.body, "discord_id");
+            if (dId.empty()) dId = extractJsonString(meResp.body, "id");
+            if (dUser.empty()) dUser = extractJsonString(meResp.body, "username");
+            if (dDisp.empty()) dDisp = extractJsonString(meResp.body, "global_name");
+            if (dDisp.empty()) dDisp = extractJsonString(meResp.body, "display_name");
+            if (dDisp.empty()) dDisp = extractJsonString(meResp.body, "displayName");
+            std::string avRaw = extractJsonString(meResp.body, "avatar");
+            std::string avUrl = extractJsonString(meResp.body, "avatar_url");
+            if (avUrl.empty()) avUrl = extractJsonString(meResp.body, "avatarUrl");
+            std::string resolved = resolveDiscordAvatarUrl(dId, avRaw, avUrl);
+            if (!resolved.empty()) dAv = resolved;
+        }
+    } else if (dAv.empty() && !dId.empty()) {
+        dAv = resolveDiscordAvatarUrl(dId, "", "");
     }
 
     std::string avatarUrl;
@@ -430,15 +807,20 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
         }
     }
 
-    std::string authorBlock;
+    std::string rbxLabel = "Unknown";
+    std::string rbxFieldVal = "Unknown";
+    std::string authorBlock = ",\"author\":{\"name\":\"Unknown\"}";
     if (!uname.empty() || uid > 0) {
-        std::string label = !dname.empty() ? (dname + " (@" + uname + ")") : ("@" + uname);
-        if (uid > 0 && label == "@") {
-            label = "Roblox User #" + std::to_string(uid);
-        }
-        authorBlock = ",\"author\":{\"name\":\"" + jsonEscape(label) + "\"";
+        if (!dname.empty() && !uname.empty() && dname != uname) rbxLabel = dname + " (@" + uname + ")";
+        else if (!uname.empty()) rbxLabel = "@" + uname;
+        else rbxLabel = "Roblox User #" + std::to_string(uid);
+        authorBlock = ",\"author\":{\"name\":\"" + jsonEscape(rbxLabel) + "\"";
         if (uid > 0) {
-            authorBlock += ",\"url\":\"https://www.roblox.com/users/" + std::to_string(uid) + "/profile\"";
+            std::string prof = "https://www.roblox.com/users/" + std::to_string(uid) + "/profile";
+            authorBlock += ",\"url\":\"" + jsonEscape(prof) + "\"";
+            rbxFieldVal = "[" + rbxLabel + "](" + prof + ")";
+        } else {
+            rbxFieldVal = rbxLabel;
         }
         if (!avatarUrl.empty()) {
             authorBlock += ",\"icon_url\":\"" + jsonEscape(avatarUrl) + "\"";
@@ -452,8 +834,39 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
     }
 
     std::string desc = "```text\n" + clipped + "\n```";
-    std::string payload = "{\"username\":\"Aetheric Crash Reporter\",\"embeds\":[{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
-        jsonEscape(desc) + "\",\"color\":15548997" + authorBlock + thumbBlock + "}]}";
+    std::string fields = "[{\"name\":\"Roblox Account\",\"value\":\"" + jsonEscape(rbxFieldVal) + "\",\"inline\":false},"
+                         "{\"name\":\"Aetheric\",\"value\":\"1.01\",\"inline\":true},"
+                         "{\"name\":\"Platform\",\"value\":\"Android\",\"inline\":true}]";
+    std::string crashEmbed = "{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
+        jsonEscape(desc) + "\",\"color\":15548997,\"fields\":" + fields + authorBlock + thumbBlock + "}";
+
+    std::string embedsArr = crashEmbed;
+    if (!dUser.empty() || !dDisp.empty() || !dId.empty()) {
+        std::string dLabel = (!dDisp.empty() && !dUser.empty() && dDisp != dUser)
+            ? (dDisp + " (@" + dUser + ")")
+            : (!dUser.empty() ? ("@" + dUser) : (!dDisp.empty() ? dDisp : ("User " + dId)));
+        std::string dAuthor = ",\"author\":{\"name\":\"" + jsonEscape(dLabel) + "\"";
+        if (!dId.empty()) dAuthor += ",\"url\":\"https://discord.com/users/" + jsonEscape(dId) + "\"";
+        if (!dAv.empty()) dAuthor += ",\"icon_url\":\"" + jsonEscape(dAv) + "\"";
+        dAuthor += "}";
+        std::string dThumb = !dAv.empty() ? (",\"thumbnail\":{\"url\":\"" + jsonEscape(dAv) + "\"}") : "";
+        std::string dFields = "[";
+        bool firstF = true;
+        auto addF = [&](const char *n, const std::string &v) {
+            if (v.empty()) return;
+            if (!firstF) dFields += ",";
+            firstF = false;
+            dFields += "{\"name\":\"" + std::string(n) + "\",\"value\":\"" + jsonEscape(v) + "\",\"inline\":true}";
+        };
+        addF("Name", dDisp);
+        addF("Username", dUser.empty() ? "" : ("@" + dUser));
+        addF("Discord ID", dId);
+        dFields += "]";
+        std::string discEmbed = "{\"title\":\"Discord Account\",\"color\":5793266,\"fields\":" + dFields + dAuthor + dThumb + "}";
+        embedsArr += "," + discEmbed;
+    }
+
+    std::string payload = "{\"username\":\"Aetheric Crash Reporter\",\"embeds\":[" + embedsArr + "]}";
 
     std::map<std::string, std::string> headers;
     headers["Content-Type"] = "application/json";

@@ -352,9 +352,11 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 @property (nonatomic, copy) NSString *filterPlaceId;
 @property (nonatomic, assign) NSInteger hubNextPage;
 @property (nonatomic, assign) NSInteger hubReqId;
+@property (nonatomic, assign) NSInteger hubSource;
 @property (nonatomic, assign) BOOL hubLoading;
 @property (nonatomic, copy, nullable) NSString *hubError;
 @property (nonatomic, strong) NSTimer *hubSearchTimer;
+@property (nonatomic, strong) UISegmentedControl *hubSourceControl;
 @property (nonatomic, strong) UITextField *hubSearchField;
 @property (nonatomic, strong) UIButton *filterBtn;
 @property (nonatomic, strong) UILabel *filterBadgeLabel;
@@ -923,6 +925,19 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     top.translatesAutoresizingMaskIntoConstraints = NO;
     [wrap addSubview:top];
 
+    UISegmentedControl *srcSeg = [[UISegmentedControl alloc] initWithItems:@[@"ScriptBlox", @"RScripts"]];
+    srcSeg.selectedSegmentIndex = 0;
+    if (@available(iOS 13.0, *)) {
+        srcSeg.backgroundColor = ovrPanelBg();
+        srcSeg.selectedSegmentTintColor = [UIColor whiteColor];
+    }
+    [srcSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: ovrGrayColor(), NSFontAttributeName: [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
+    [srcSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor blackColor], NSFontAttributeName: [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold]} forState:UIControlStateSelected];
+    [srcSeg addTarget:self action:@selector(hubSourceChanged:) forControlEvents:UIControlEventValueChanged];
+    srcSeg.translatesAutoresizingMaskIntoConstraints = NO;
+    [wrap addSubview:srcSeg];
+    self.hubSourceControl = srcSeg;
+
     UILabel *hubfLbl = nil;
     UIView *filterBar = [self makeFilterBarWithLabel:&hubfLbl action:@selector(clearHubFilter)];
     self.hubFilterLabel = hubfLbl;
@@ -944,7 +959,11 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         [top.topAnchor constraintEqualToAnchor:wrap.topAnchor],
         [top.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
         [top.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor],
-        [filterBar.topAnchor constraintEqualToAnchor:top.bottomAnchor constant:8],
+        [srcSeg.topAnchor constraintEqualToAnchor:top.bottomAnchor constant:8],
+        [srcSeg.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
+        [srcSeg.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor],
+        [srcSeg.heightAnchor constraintEqualToConstant:30],
+        [filterBar.topAnchor constraintEqualToAnchor:srcSeg.bottomAnchor constant:8],
         [filterBar.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
         [filterBar.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor],
         [gridScroll.topAnchor constraintEqualToAnchor:filterBar.bottomAnchor constant:8],
@@ -3042,34 +3061,59 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     }] resume];
 }
 
+- (void)hubSourceChanged:(UISegmentedControl *)sender {
+    self.hubSource = sender.selectedSegmentIndex;
+    self.filterBtn.hidden = (self.hubSource == 1);
+    [self resetHub];
+}
+
 - (void)loadHubPage {
     if (self.hubLoading || self.hubNextPage <= 0) return;
     self.hubLoading = YES;
     self.hubError = nil;
     NSInteger reqId = ++self.hubReqId;
+    NSInteger srcMode = self.hubSource;
     [self rebuildHubGrid];
 
     NSString *q = [self.hubSearchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    BOOL useSearch = q.length > 0 && self.filterOwner.length == 0 && self.filterPlaceId.length == 0;
-    NSURLComponents *comps = [NSURLComponents componentsWithString:(useSearch ? @"https://scriptblox.com/api/script/search" : @"https://scriptblox.com/api/script/fetch")];
-    NSMutableArray<NSURLQueryItem *> *qi = [NSMutableArray arrayWithObjects:
-        [NSURLQueryItem queryItemWithName:@"max" value:@"20"],
-        [NSURLQueryItem queryItemWithName:@"page" value:[NSString stringWithFormat:@"%ld", (long)self.hubNextPage]],
-        nil];
-    if (useSearch) [qi addObject:[NSURLQueryItem queryItemWithName:@"q" value:q]];
-    if (self.filterMode.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"mode" value:self.filterMode]];
-    if (self.filterSortBy.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"sortBy" value:self.filterSortBy]];
-    if (self.filterOrder.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"order" value:self.filterOrder]];
-    if (self.filterVerified.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"verified" value:self.filterVerified]];
-    if (self.filterKey.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"key" value:self.filterKey]];
-    if (self.filterUniversal.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"universal" value:self.filterUniversal]];
-    if (self.filterPatched.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"patched" value:self.filterPatched]];
-    if (self.filterOwner.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"owner" value:self.filterOwner]];
-    if (self.filterPlaceId.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"placeId" value:self.filterPlaceId]];
-    comps.queryItems = qi;
+    NSMutableURLRequest *req = nil;
+    if (srcMode == 1) {
+        BOOL useSearch = q.length > 0;
+        NSURLComponents *comps = [NSURLComponents componentsWithString:(useSearch ? @"https://api.rscripts.net/v1/search" : @"https://api.rscripts.net/v1/scripts")];
+        NSMutableArray<NSURLQueryItem *> *qi = [NSMutableArray arrayWithObjects:
+            [NSURLQueryItem queryItemWithName:@"page" value:[NSString stringWithFormat:@"%ld", (long)self.hubNextPage]],
+            [NSURLQueryItem queryItemWithName:@"limit" value:@"20"],
+            nil];
+        if (useSearch) {
+            [qi addObject:[NSURLQueryItem queryItemWithName:@"q" value:q]];
+        }
+        comps.queryItems = qi;
+        req = [NSMutableURLRequest requestWithURL:comps.URL];
+        [req setValue:@"Bearer rsc_live_tsIrClCKmwXKIaN4nKfhA7wrr49mUY8p" forHTTPHeaderField:@"Authorization"];
+    } else {
+        BOOL useSearch = q.length > 0 && self.filterOwner.length == 0 && self.filterPlaceId.length == 0;
+        NSURLComponents *comps = [NSURLComponents componentsWithString:(useSearch ? @"https://scriptblox.com/api/script/search" : @"https://scriptblox.com/api/script/fetch")];
+        NSMutableArray<NSURLQueryItem *> *qi = [NSMutableArray arrayWithObjects:
+            [NSURLQueryItem queryItemWithName:@"max" value:@"20"],
+            [NSURLQueryItem queryItemWithName:@"page" value:[NSString stringWithFormat:@"%ld", (long)self.hubNextPage]],
+            nil];
+        if (useSearch) [qi addObject:[NSURLQueryItem queryItemWithName:@"q" value:q]];
+        if (self.filterMode.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"mode" value:self.filterMode]];
+        if (self.filterSortBy.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"sortBy" value:self.filterSortBy]];
+        if (self.filterOrder.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"order" value:self.filterOrder]];
+        if (self.filterVerified.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"verified" value:self.filterVerified]];
+        if (self.filterKey.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"key" value:self.filterKey]];
+        if (self.filterUniversal.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"universal" value:self.filterUniversal]];
+        if (self.filterPatched.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"patched" value:self.filterPatched]];
+        if (self.filterOwner.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"owner" value:self.filterOwner]];
+        if (self.filterPlaceId.length > 0) [qi addObject:[NSURLQueryItem queryItemWithName:@"placeId" value:self.filterPlaceId]];
+        comps.queryItems = qi;
+        req = [NSMutableURLRequest requestWithURL:comps.URL];
+    }
 
     __weak ModMenuViewController *weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithURL:comps.URL completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+        (void)response;
         dispatch_async(dispatch_get_main_queue(), ^{
             ModMenuViewController *strongSelf = weakSelf;
             if (!strongSelf || reqId != strongSelf.hubReqId) return;
@@ -3080,7 +3124,69 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
                 return;
             }
             NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSDictionary *res = [json isKindOfClass:[NSDictionary class]] && [json[@"result"] isKindOfClass:[NSDictionary class]] ? json[@"result"] : nil;
+            if (![json isKindOfClass:[NSDictionary class]]) {
+                strongSelf.hubError = @"Invalid response";
+                [strongSelf rebuildHubGrid];
+                return;
+            }
+
+            if (srcMode == 1) {
+                id dataObj = json[@"data"];
+                NSArray *raw = nil;
+                NSDictionary *pg = nil;
+                NSDictionary *meta = [json[@"meta"] isKindOfClass:[NSDictionary class]] ? json[@"meta"] : nil;
+                if ([dataObj isKindOfClass:[NSDictionary class]]) {
+                    raw = [((NSDictionary *)dataObj)[@"scripts"] isKindOfClass:[NSArray class]] ? ((NSDictionary *)dataObj)[@"scripts"] : nil;
+                    NSDictionary *metaPg = (meta && [meta[@"pagination"] isKindOfClass:[NSDictionary class]]) ? meta[@"pagination"] : nil;
+                    pg = (metaPg && [metaPg[@"scripts"] isKindOfClass:[NSDictionary class]]) ? metaPg[@"scripts"] : meta;
+                } else if ([dataObj isKindOfClass:[NSArray class]]) {
+                    raw = (NSArray *)dataObj;
+                    pg = meta;
+                }
+                if (!raw) {
+                    strongSelf.hubError = @"Invalid response";
+                    [strongSelf rebuildHubGrid];
+                    return;
+                }
+                BOOL hasMore = (pg && [pg[@"hasNextPage"] isKindOfClass:[NSNumber class]]) ? [pg[@"hasNextPage"] boolValue] : NO;
+                strongSelf.hubNextPage = hasMore ? (strongSelf.hubNextPage + 1) : 0;
+
+                for (id item in raw) {
+                    if (![item isKindOfClass:[NSDictionary class]]) continue;
+                    NSDictionary *x = (NSDictionary *)item;
+                    NSDictionary *game = [x[@"game"] isKindOfClass:[NSDictionary class]] ? x[@"game"] : nil;
+                    NSDictionary *creator = [x[@"creator"] isKindOfClass:[NSDictionary class]] ? x[@"creator"] : nil;
+                    NSString *gimg = (game && [game[@"thumbnailUrl"] isKindOfClass:[NSString class]]) ? game[@"thumbnailUrl"] : @"";
+                    if (!gimg.length && [x[@"imageUrl"] isKindOfClass:[NSString class]]) gimg = x[@"imageUrl"];
+                    NSString *rawId = [x[@"id"] isKindOfClass:[NSString class]] ? x[@"id"] : @"";
+                    NSString *gname = (game && [game[@"title"] isKindOfClass:[NSString class]]) ? game[@"title"] : @"Universal";
+                    BOOL isUniv = (game == nil || [gname rangeOfString:@"Universal" options:NSCaseInsensitiveSearch].location != NSNotFound);
+                    BOOL isVer = (creator && [creator[@"isVerified"] isKindOfClass:[NSNumber class]]) ? [creator[@"isVerified"] boolValue] : NO;
+                    BOOL isKey = [x[@"isKeySystem"] isKindOfClass:[NSNumber class]] && [x[@"isKeySystem"] boolValue];
+                    BOOL isPatched = [x[@"isPatched"] isKindOfClass:[NSNumber class]] && [x[@"isPatched"] boolValue];
+                    NSString *dt = [x[@"lastUpdatedAt"] isKindOfClass:[NSString class]] ? x[@"lastUpdatedAt"] : ([x[@"createdAt"] isKindOfClass:[NSString class]] ? x[@"createdAt"] : @"");
+                    NSString *rawUrl = [x[@"rawScript"] isKindOfClass:[NSString class]] ? x[@"rawScript"] : @"";
+                    NSString *codeStr = [x[@"script"] isKindOfClass:[NSString class]] ? x[@"script"] : @"";
+                    [strongSelf.hubScripts addObject:@{
+                        @"id": rawId.length ? [@"rs_" stringByAppendingString:rawId] : @"",
+                        @"name": [x[@"title"] isKindOfClass:[NSString class]] ? x[@"title"] : @"Untitled",
+                        @"game": gname,
+                        @"gameImg": gimg,
+                        @"views": [x[@"views"] isKindOfClass:[NSNumber class]] ? x[@"views"] : @0,
+                        @"verified": @(isVer),
+                        @"key": @(isKey),
+                        @"universal": @(isUniv),
+                        @"patched": @(isPatched),
+                        @"date": dt,
+                        @"code": codeStr,
+                        @"rawUrl": rawUrl
+                    }];
+                }
+                [strongSelf rebuildHubGrid];
+                return;
+            }
+
+            NSDictionary *res = [json[@"result"] isKindOfClass:[NSDictionary class]] ? json[@"result"] : nil;
             if (!res) {
                 strongSelf.hubError = @"Invalid response";
                 [strongSelf rebuildHubGrid];
@@ -3110,7 +3216,8 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
                         @"universal": @(isUniv),
                         @"patched": @([x[@"isPatched"] isKindOfClass:[NSNumber class]] && [x[@"isPatched"] boolValue]),
                         @"date": [x[@"updatedAt"] isKindOfClass:[NSString class]] ? x[@"updatedAt"] : ([x[@"createdAt"] isKindOfClass:[NSString class]] ? x[@"createdAt"] : @""),
-                        @"code": [x[@"script"] isKindOfClass:[NSString class]] ? x[@"script"] : @""
+                        @"code": [x[@"script"] isKindOfClass:[NSString class]] ? x[@"script"] : @"",
+                        @"rawUrl": @""
                     }];
                 }
             }
@@ -3443,6 +3550,45 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     return card;
 }
 
+- (void)resolveHubScriptCode:(NSDictionary *)it completion:(void (^)(NSString * _Nullable code))completion {
+    NSString *existing = [it[@"code"] isKindOfClass:[NSString class]] ? it[@"code"] : @"";
+    if (existing.length > 0) {
+        completion(existing);
+        return;
+    }
+    NSString *rawUrl = [it[@"rawUrl"] isKindOfClass:[NSString class]] ? it[@"rawUrl"] : @"";
+    NSURL *u = rawUrl.length > 0 ? [NSURL URLWithString:rawUrl] : nil;
+    if (!u) {
+        [self showToast:@"Script source unavailable"];
+        completion(nil);
+        return;
+    }
+    __weak ModMenuViewController *weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithURL:u completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+        (void)response;
+        NSString *fetched = (!error && data.length > 0) ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ModMenuViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (!fetched.length) {
+                [strongSelf showToast:@"Failed to fetch script"];
+                completion(nil);
+                return;
+            }
+            NSInteger idx = [strongSelf.hubScripts indexOfObject:it];
+            if (idx != NSNotFound) {
+                NSMutableDictionary *updated = [it mutableCopy];
+                updated[@"code"] = fetched;
+                strongSelf.hubScripts[idx] = [updated copy];
+                if (strongSelf.viewingScript == it) {
+                    strongSelf.viewingScript = strongSelf.hubScripts[idx];
+                }
+            }
+            completion(fetched);
+        });
+    }] resume];
+}
+
 - (void)openHubViewer:(UIButton *)sender {
     if (sender.tag < 0 || sender.tag >= (NSInteger)self.hubScripts.count) return;
     NSDictionary *it = self.hubScripts[sender.tag];
@@ -3454,7 +3600,20 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     }
     self.viewerTitleLabel.text = it[@"name"] ?: @"Script";
     self.viewerSubLabel.text = it[@"game"] ?: @"";
-    self.viewerCodeView.attributedText = highlightLuaSource(it[@"code"] ?: @"", self.syntaxHighlight, 12.5);
+    NSString *code = [it[@"code"] isKindOfClass:[NSString class]] ? it[@"code"] : @"";
+    if (code.length > 0) {
+        self.viewerCodeView.attributedText = highlightLuaSource(code, self.syntaxHighlight, 12.5);
+    } else {
+        self.viewerCodeView.attributedText = highlightLuaSource(@"-- Loading script...", NO, 12.5);
+        __weak ModMenuViewController *weakSelf = self;
+        [self resolveHubScriptCode:it completion:^(NSString * _Nullable resolved) {
+            ModMenuViewController *strongSelf = weakSelf;
+            if (!strongSelf || !resolved.length) return;
+            if ([strongSelf.viewingScript[@"id"] isEqualToString:it[@"id"]]) {
+                strongSelf.viewerCodeView.attributedText = highlightLuaSource(resolved, strongSelf.syntaxHighlight, 12.5);
+            }
+        }];
+    }
     BOOL have = [self isScriptSaved:it[@"id"]];
     [self.viewerSaveBtn setTitle:(have ? @"Saved" : @"Save") forState:UIControlStateNormal];
     self.viewerSaveBtn.enabled = !have;
@@ -3477,23 +3636,40 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
 }
 
 - (void)runViewerScript {
-    if (self.viewingScript) [self executeSource:self.viewingScript[@"code"]];
+    NSDictionary *it = self.viewingScript;
+    if (!it) return;
+    __weak ModMenuViewController *weakSelf = self;
+    [self resolveHubScriptCode:it completion:^(NSString * _Nullable code) {
+        if (code.length > 0) [weakSelf executeSource:code];
+    }];
 }
 
 - (void)saveViewerScript {
-    if (!self.viewingScript || [self isScriptSaved:self.viewingScript[@"id"]]) return;
-    [self.savedScripts insertObject:[self.viewingScript mutableCopy] atIndex:0];
-    [self persistSavedScripts];
-    [self rebuildHomeList];
-    [self rebuildHubGrid];
-    [self.viewerSaveBtn setTitle:@"Saved" forState:UIControlStateNormal];
-    self.viewerSaveBtn.enabled = NO;
-    [self showToast:@"Saved to Home"];
+    NSDictionary *it = self.viewingScript;
+    if (!it || [self isScriptSaved:it[@"id"]]) return;
+    __weak ModMenuViewController *weakSelf = self;
+    [self resolveHubScriptCode:it completion:^(NSString * _Nullable code) {
+        ModMenuViewController *strongSelf = weakSelf;
+        if (!strongSelf || !code.length || [strongSelf isScriptSaved:it[@"id"]]) return;
+        NSMutableDictionary *copy = [it mutableCopy];
+        copy[@"code"] = code;
+        [strongSelf.savedScripts insertObject:copy atIndex:0];
+        [strongSelf persistSavedScripts];
+        [strongSelf rebuildHomeList];
+        [strongSelf rebuildHubGrid];
+        [strongSelf.viewerSaveBtn setTitle:@"Saved" forState:UIControlStateNormal];
+        strongSelf.viewerSaveBtn.enabled = NO;
+        [strongSelf showToast:@"Saved to Home"];
+    }];
 }
 
 - (void)runHubScript:(UIButton *)sender {
     if (sender.tag >= 0 && sender.tag < (NSInteger)self.hubScripts.count) {
-        [self executeSource:self.hubScripts[sender.tag][@"code"]];
+        NSDictionary *it = self.hubScripts[sender.tag];
+        __weak ModMenuViewController *weakSelf = self;
+        [self resolveHubScriptCode:it completion:^(NSString * _Nullable code) {
+            if (code.length > 0) [weakSelf executeSource:code];
+        }];
     }
 }
 
@@ -3501,11 +3677,18 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     if (sender.tag < 0 || sender.tag >= (NSInteger)self.hubScripts.count) return;
     NSDictionary *it = self.hubScripts[sender.tag];
     if ([self isScriptSaved:it[@"id"]]) return;
-    [self.savedScripts insertObject:[it mutableCopy] atIndex:0];
-    [self persistSavedScripts];
-    [self rebuildHomeList];
-    [self rebuildHubGrid];
-    [self showToast:@"Saved to Home"];
+    __weak ModMenuViewController *weakSelf = self;
+    [self resolveHubScriptCode:it completion:^(NSString * _Nullable code) {
+        ModMenuViewController *strongSelf = weakSelf;
+        if (!strongSelf || !code.length || [strongSelf isScriptSaved:it[@"id"]]) return;
+        NSMutableDictionary *copy = [it mutableCopy];
+        copy[@"code"] = code;
+        [strongSelf.savedScripts insertObject:copy atIndex:0];
+        [strongSelf persistSavedScripts];
+        [strongSelf rebuildHomeList];
+        [strongSelf rebuildHubGrid];
+        [strongSelf showToast:@"Saved to Home"];
+    }];
 }
 
 - (void)textFieldDidBeginEditing:(UITextField *)textField {

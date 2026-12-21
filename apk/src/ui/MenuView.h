@@ -7,6 +7,7 @@
 class ModMenuManager {
 public:
     static void setJavaVM(JavaVM *vm);
+    static void installEarlyGuards();
     static void setup();
     static void showMenu();
     static void hideMenu();

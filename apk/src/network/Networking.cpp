@@ -66,10 +66,14 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
             ch = static_cast<char>(ch - 'a' + 'A');
         }
     }
+    bool isLoopback = (url.find("://127.0.0.1") != std::string::npos ||
+                       url.find("://localhost") != std::string::npos ||
+                       url.find("://[::1]") != std::string::npos);
+    int timeoutMs = isLoopback ? 1000 : 8000;
     jstring jMethod = env->NewStringUTF(upperMethod.c_str());
     env->CallVoidMethod(conn, setMethod, jMethod);
-    env->CallVoidMethod(conn, setConnTo, 8000);
-    env->CallVoidMethod(conn, setReadTo, 8000);
+    env->CallVoidMethod(conn, setConnTo, timeoutMs);
+    env->CallVoidMethod(conn, setReadTo, timeoutMs);
 
     for (const auto &kv : headers) {
         jstring k = env->NewStringUTF(kv.first.c_str());

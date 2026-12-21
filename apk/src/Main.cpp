@@ -62,8 +62,8 @@ JavaVM *findJavaVM() {
 void ensureJavaVM() {
     JavaVM *vm = findJavaVM();
     if (!vm) {
-        for (int i = 0; i < 6 && !vm; i++) {
-            usleep(500000);
+        for (int i = 0; i < 35 && !vm; i++) {
+            usleep(150000);
             vm = findJavaVM();
         }
     }
@@ -77,33 +77,32 @@ void ensureJavaVM() {
 
 void *initThread(void *arg) {
     (void)arg;
-    AETH_LOGI("initThread: started, sleeping 2s");
-    sleep(2);
-    AETH_LOGI("initThread: calling ensureJavaVM");
+    AETH_LOGI("initThread: started");
     ensureJavaVM();
-    AETH_LOGI("initThread: installing crash reporter");
-    AethericCrashReporter::install();
+    AethericCrashReporter::setBreadcrumb("app:jvm_ready");
+    ModMenuManager::installEarlyGuards();
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {
         AETH_LOGW("initThread: pending crash report detected (%zu bytes)", pending.size());
         ModMenuManager::appendLog("System: Previous crash report detected");
+        ModMenuManager::showPendingCrashAlert(pending);
     }
     AETH_LOGI("initThread: calling installAndroidHooks");
     installAndroidHooks();
+    AethericCrashReporter::setBreadcrumb("app:hooks_installed");
     AETH_LOGI("initThread: calling AethericMenu::configure");
     AethericMenu::configure();
     AETH_LOGI("initThread: calling ModMenuManager::setup");
     ModMenuManager::setup();
-    if (!pending.empty()) {
-        AETH_LOGI("initThread: showing pending crash alert");
-        ModMenuManager::showPendingCrashAlert(pending);
-    }
     AETH_LOGI("initThread: finished");
     return nullptr;
 }
 
 __attribute__((constructor)) void aethericEntry(void) {
     AETH_LOGI("aethericEntry: constructor invoked");
+    AethericCrashReporter::install();
+    AethericCrashReporter::rearm();
+    AethericCrashReporter::setBreadcrumb("app:ctor");
     pthread_t tid = 0;
     int rc = pthread_create(&tid, nullptr, initThread, nullptr);
     AETH_LOGI("aethericEntry: pthread_create rc=%d", rc);

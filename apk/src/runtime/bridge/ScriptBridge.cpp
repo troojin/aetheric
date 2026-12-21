@@ -18,6 +18,7 @@
 #include <android/log.h>
 #include <chrono>
 #include <link.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -417,8 +418,35 @@ int fallbackGetUserdataTag(lua_State *L, int idx) {
     return static_cast<int>(ud[0x3]);
 }
 
+static int importStepGetGlobalC(lua_State *L) {
+    if (!gEnvAPI.getfield || !gEnvAPI.tolstring || !gEnvAPI.gettop || gEnvAPI.gettop(L) < 1) {
+        return 0;
+    }
+    const char *k = gEnvAPI.tolstring(L, 1, nullptr);
+    if (!k) {
+        return 0;
+    }
+    gEnvAPI.getfield(L, AETHERIC_LUA_GLOBALSINDEX, k);
+    return 1;
+}
+
+static int importStepGetFieldC(lua_State *L) {
+    if (!gEnvAPI.getfield || !gEnvAPI.tolstring || !gEnvAPI.gettop || gEnvAPI.gettop(L) < 2) {
+        return 0;
+    }
+    const char *k = gEnvAPI.tolstring(L, 2, nullptr);
+    if (!k) {
+        return 0;
+    }
+    gEnvAPI.getfield(L, 1, k);
+    return 1;
+}
+
 bool resolveImportForProto(lua_State *L, const RawTValue *kPtr, uint32_t sizek, uint32_t id, RawTValue *outVal) {
-    if (!L || !kPtr || !outVal || !gAPI.off) {
+    outVal->value = 0;
+    outVal->extra = 0;
+    outVal->tt = AETHERIC_LUA_TNIL;
+    if (!L || !kPtr || !outVal || !gAPI.off || !gEnvAPI.getfield || !gEnvAPI.type) {
         return false;
     }
     int count = static_cast<int>(id >> 30);
@@ -440,37 +468,56 @@ bool resolveImportForProto(lua_State *L, const RawTValue *kPtr, uint32_t sizek, 
         }
     }
 
+    bool usePCall = (gEnvAPI.pushcclosurek && gEnvAPI.pcall && gEnvAPI.pushstring && gEnvAPI.tolstring && gEnvAPI.pushvalue && gEnvAPI.gettop);
     int savedTop = gAPI.luaGetTop(L);
     for (int step = 0; step < count; step++) {
         const uint8_t *tstr = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(kPtr[ids[step]].value));
         const char *key = reinterpret_cast<const char *>(tstr + gAPI.off->tstringData);
         if (step == 0) {
-            if (!gEnvAPI.getfield) {
-                gAPI.luaSetTop(L, savedTop);
-                return false;
+            if (usePCall) {
+                gEnvAPI.pushcclosurek(L, importStepGetGlobalC, "imp_g", 0, nullptr);
+                gEnvAPI.pushstring(L, key);
+                if (gEnvAPI.pcall(L, 1, 1, 0) != 0) {
+                    gAPI.luaSetTop(L, savedTop);
+                    return false;
+                }
+            } else {
+                gEnvAPI.getfield(L, AETHERIC_LUA_GLOBALSINDEX, key);
             }
-            gEnvAPI.getfield(L, AETHERIC_LUA_GLOBALSINDEX, key);
         } else {
-            int topT = gEnvAPI.type ? gEnvAPI.type(L, -1) : AETHERIC_LUA_TNIL;
-            if (topT != AETHERIC_LUA_TTABLE) {
+            int topT = gEnvAPI.type(L, -1);
+            if (topT != AETHERIC_LUA_TTABLE && topT != AETHERIC_LUA_TUSERDATA) {
                 gAPI.luaSetTop(L, savedTop);
                 return false;
             }
-            gEnvAPI.getfield(L, -1, key);
+            if (usePCall) {
+                gEnvAPI.pushcclosurek(L, importStepGetFieldC, "imp_f", 0, nullptr);
+                gEnvAPI.pushvalue(L, -2);
+                gEnvAPI.pushstring(L, key);
+                if (gEnvAPI.pcall(L, 2, 1, 0) != 0) {
+                    gAPI.luaSetTop(L, savedTop);
+                    return false;
+                }
+            } else {
+                gEnvAPI.getfield(L, -1, key);
+            }
+        }
+        if (gEnvAPI.type(L, -1) == AETHERIC_LUA_TNIL) {
+            gAPI.luaSetTop(L, savedTop);
+            return false;
         }
     }
 
-    int finalT = gEnvAPI.type ? gEnvAPI.type(L, -1) : AETHERIC_LUA_TNIL;
-    if (finalT == AETHERIC_LUA_TNIL) {
+    RawTValue *resPtr = gEnvAPI.toobject ? reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1)) : nullptr;
+    if (!resPtr) {
+        RawTValue *topPtr = stackTop(L);
+        resPtr = topPtr ? (topPtr - 1) : nullptr;
+    }
+    if (!resPtr || resPtr->tt == AETHERIC_LUA_TNIL) {
         gAPI.luaSetTop(L, savedTop);
         return false;
     }
-    RawTValue *topPtr = stackTop(L);
-    if (!topPtr) {
-        gAPI.luaSetTop(L, savedTop);
-        return false;
-    }
-    *outVal = *(topPtr - 1);
+    *outVal = *resPtr;
     gAPI.luaSetTop(L, savedTop);
     return true;
 }
@@ -584,6 +631,17 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
         if (!protos[i]) return 1;
     }
 
+    void *envPtr = nullptr;
+    if (envIdx != 0) {
+        RawTValue *eo = indexToSlot(L, envIdx);
+        if (eo && eo->tt == AETHERIC_LUA_TTABLE) {
+            envPtr = reinterpret_cast<void *>(static_cast<uintptr_t>(eo->value));
+        }
+    }
+    if (!envPtr) {
+        envPtr = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(L) + off->luaStateGt);
+    }
+
     for (uint32_t i = 0; i < protoCount; i++) {
         size_t protoEnd = size;
         if (version >= 12) {
@@ -631,8 +689,14 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                 if (opLen < 1) opLen = 1;
                 uint8_t decOp = gAPI.opcodeTable ? gAPI.opcodeTable[encOp] : encOp;
                 codePtr[pc] = (insn & ~0xffu) | static_cast<uint32_t>(decOp);
+                if ((rawOp == LOP_CALLFB || rawOp == LOP_CONSTRUCT) && pc + 1u < sizecode) {
+                    codePtr[pc + 1u] = 0xFFFFFFFFu;
+                }
                 pc += static_cast<uint32_t>(opLen);
             }
+        }
+        if (off->protoCaps) {
+            *reinterpret_cast<const uint64_t **>(p + off->protoCaps) = &kFullCapabilities;
         }
         *reinterpret_cast<uint32_t **>(p + off->protoCode) = codePtr;
         if (off->protoCodeEntry) {
@@ -645,6 +709,9 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
         RawTValue *kPtr = sizek
             ? reinterpret_cast<RawTValue *>(gAPI.luaMNew(L, static_cast<size_t>(sizek) * sizeof(RawTValue), memcat))
             : nullptr;
+        if (kPtr) {
+            memset(kPtr, 0, static_cast<size_t>(sizek) * sizeof(RawTValue));
+        }
         *reinterpret_cast<RawTValue **>(p + off->protoK) = kPtr;
         *reinterpret_cast<uint32_t *>(p + off->protoSizeK) = sizek;
 
@@ -667,7 +734,7 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                     break;
                 }
                 case 2: {
-                    if (pos + 8 > size) return 1;
+                    if (pos + 8 > protoEnd) return 1;
                     uint64_t bits = 0;
                     memcpy(&bits, data + pos, 8);
                     pos += 8;
@@ -692,26 +759,38 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                 case 5: {
                     uint32_t tlen = 0;
                     if (!readVarInt(tlen)) return 1;
-                    void *tbl = gAPI.luaHNew ? gAPI.luaHNew(L, 0, static_cast<int>(tlen)) : nullptr;
-                    if (tbl) {
-                        tv->value = reinterpret_cast<uint64_t>(tbl);
-                        tv->tt = AETHERIC_LUA_TTABLE;
-                    }
-                    for (uint32_t e = 0; e < tlen; e++) {
-                        uint32_t keyIdx = 0;
-                        if (!readVarInt(keyIdx)) return 1;
-                        if (tbl && keyIdx < sizek && gEnvAPI.settable) {
-                            RawTValue *topPtr = stackTop(L);
-                            topPtr[0].value = reinterpret_cast<uint64_t>(tbl);
-                            topPtr[0].extra = 0;
-                            topPtr[0].tt = AETHERIC_LUA_TTABLE;
-                            topPtr[1] = kPtr[keyIdx];
-                            topPtr[2].value = 0;
-                            topPtr[2].extra = 0;
-                            topPtr[2].tt = AETHERIC_LUA_TNIL;
-                            setStackTop(L, topPtr + 3);
-                            gEnvAPI.settable(L, -3);
-                            gAPI.luaSetTop(L, -2);
+                    if (gEnvAPI.createtable && gEnvAPI.pushnil && gEnvAPI.toobject && gEnvAPI.rawset) {
+                        gEnvAPI.createtable(L, 0, static_cast<int>(tlen));
+                        int tblIdx = gEnvAPI.gettop(L);
+                        for (uint32_t e = 0; e < tlen; e++) {
+                            uint32_t keyIdx = 0;
+                            if (!readVarInt(keyIdx)) {
+                                gAPI.luaSetTop(L, -2);
+                                return 1;
+                            }
+                            if (keyIdx < sizek) {
+                                gEnvAPI.pushnil(L);
+                                auto *kTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                                if (kTv) *kTv = kPtr[keyIdx];
+                                gEnvAPI.pushnil(L);
+                                auto *vTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                                if (vTv) {
+                                    vTv->value = 0;
+                                    vTv->extra = 0;
+                                    vTv->tt = AETHERIC_LUA_TNUMBER;
+                                }
+                                gEnvAPI.rawset(L, tblIdx);
+                            }
+                        }
+                        auto *tblTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                        if (tblTv) {
+                            *tv = *tblTv;
+                        }
+                        gAPI.luaSetTop(L, -2);
+                    } else {
+                        for (uint32_t e = 0; e < tlen; e++) {
+                            uint32_t keyIdx = 0;
+                            if (!readVarInt(keyIdx)) return 1;
                         }
                     }
                     break;
@@ -720,10 +799,19 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                     uint32_t fid = 0;
                     if (!readVarInt(fid) || fid >= protoCount) return 1;
                     uint8_t cnups = protos[fid][off->protoNups];
-                    void *cl = gAPI.luaFNewLclosure(L, static_cast<int>(cnups), nullptr, protos[fid]);
+                    void *cl = gAPI.luaFNewLclosure(L, static_cast<int>(cnups), envPtr, protos[fid]);
                     if (cl) {
                         tv->value = reinterpret_cast<uint64_t>(cl);
                         tv->tt = AETHERIC_LUA_TFUNCTION;
+                        if (gEnvAPI.pushnil && gEnvAPI.toobject) {
+                            gEnvAPI.pushnil(L);
+                            auto *cTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                            if (cTv) {
+                                *cTv = *tv;
+                                gAPI.setProtoCaps(L, -1, &kFullCapabilities);
+                            }
+                            gAPI.luaSetTop(L, -2);
+                        }
                     }
                     break;
                 }
@@ -740,25 +828,35 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                 case 8: {
                     uint32_t tlen = 0;
                     if (!readVarInt(tlen)) return 1;
-                    void *tbl = gAPI.luaHNew ? gAPI.luaHNew(L, 0, static_cast<int>(tlen)) : nullptr;
-                    if (tbl) {
-                        tv->value = reinterpret_cast<uint64_t>(tbl);
-                        tv->tt = AETHERIC_LUA_TTABLE;
-                    }
-                    for (uint32_t te = 0; te < tlen; te++) {
-                        uint32_t keyIdx = 0;
-                        uint32_t valIdx = 0;
-                        if (!readVarInt(keyIdx) || !readU32(valIdx)) return 1;
-                        if (tbl && keyIdx < sizek && valIdx < sizek && gEnvAPI.settable) {
-                            RawTValue *topPtr = stackTop(L);
-                            topPtr[0].value = reinterpret_cast<uint64_t>(tbl);
-                            topPtr[0].extra = 0;
-                            topPtr[0].tt = AETHERIC_LUA_TTABLE;
-                            topPtr[1] = kPtr[keyIdx];
-                            topPtr[2] = kPtr[valIdx];
-                            setStackTop(L, topPtr + 3);
-                            gEnvAPI.settable(L, -3);
-                            gAPI.luaSetTop(L, -2);
+                    if (gEnvAPI.createtable && gEnvAPI.pushnil && gEnvAPI.toobject && gEnvAPI.rawset) {
+                        gEnvAPI.createtable(L, 0, static_cast<int>(tlen));
+                        int tblIdx = gEnvAPI.gettop(L);
+                        for (uint32_t te = 0; te < tlen; te++) {
+                            uint32_t keyIdx = 0;
+                            uint32_t valIdx = 0;
+                            if (!readVarInt(keyIdx) || !readU32(valIdx)) {
+                                gAPI.luaSetTop(L, -2);
+                                return 1;
+                            }
+                            if (keyIdx < sizek && valIdx < sizek) {
+                                gEnvAPI.pushnil(L);
+                                auto *kTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                                if (kTv) *kTv = kPtr[keyIdx];
+                                gEnvAPI.pushnil(L);
+                                auto *vTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                                if (vTv) *vTv = kPtr[valIdx];
+                                gEnvAPI.rawset(L, tblIdx);
+                            }
+                        }
+                        auto *tblTv = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+                        if (tblTv) {
+                            *tv = *tblTv;
+                        }
+                        gAPI.luaSetTop(L, -2);
+                    } else {
+                        for (uint32_t te = 0; te < tlen; te++) {
+                            uint32_t keyIdx = 0, valIdx = 0;
+                            if (!readVarInt(keyIdx) || !readU32(valIdx)) return 1;
                         }
                     }
                     break;
@@ -830,31 +928,31 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
             if (off->protoSizeLineinfo) *reinterpret_cast<uint32_t *>(p + off->protoSizeLineinfo) = totalBytes;
         }
 
+        uint8_t hasDebuginfo = 0;
+        if (!readByte(hasDebuginfo)) return 1;
+        if (hasDebuginfo) {
+            uint32_t sizelocvars = 0;
+            if (!readVarInt(sizelocvars)) return 1;
+            for (uint32_t lv = 0; lv < sizelocvars; lv++) {
+                (void)readString();
+                uint32_t a = 0, b = 0;
+                uint8_t reg = 0;
+                if (!readVarInt(a) || !readVarInt(b) || !readByte(reg)) return 1;
+            }
+            uint32_t sizeupvalues = 0;
+            if (!readVarInt(sizeupvalues)) return 1;
+            void **uvPtr = sizeupvalues
+                ? reinterpret_cast<void **>(gAPI.luaMNew(L, static_cast<size_t>(sizeupvalues) * sizeof(void *), memcat))
+                : nullptr;
+            if (uvPtr && off->protoUpvalues) *reinterpret_cast<void ***>(p + off->protoUpvalues) = uvPtr;
+            if (off->protoSizeUpvalues) *reinterpret_cast<uint32_t *>(p + off->protoSizeUpvalues) = sizeupvalues;
+            for (uint32_t uv = 0; uv < sizeupvalues; uv++) {
+                void *s = readString();
+                if (uvPtr) uvPtr[uv] = s;
+            }
+        }
         if (version >= 12) {
             pos = protoEnd;
-        } else {
-            uint8_t hasDebuginfo = 0;
-            if (!readByte(hasDebuginfo)) return 1;
-            if (hasDebuginfo) {
-                uint32_t sizelocvars = 0;
-                if (!readVarInt(sizelocvars)) return 1;
-                for (uint32_t lv = 0; lv < sizelocvars; lv++) {
-                    (void)readString();
-                    uint32_t a = 0, b = 0;
-                    uint8_t reg = 0;
-                    if (!readVarInt(a) || !readVarInt(b) || !readByte(reg)) return 1;
-                }
-                uint32_t sizeupvalues = 0;
-                if (!readVarInt(sizeupvalues)) return 1;
-                void **uvPtr = sizeupvalues
-                    ? reinterpret_cast<void **>(gAPI.luaMNew(L, static_cast<size_t>(sizeupvalues) * sizeof(void *), memcat))
-                    : nullptr;
-                *reinterpret_cast<void ***>(p + off->protoUpvalues) = uvPtr;
-                *reinterpret_cast<uint32_t *>(p + off->protoSizeUpvalues) = sizeupvalues;
-                for (uint32_t uv = 0; uv < sizeupvalues; uv++) {
-                    uvPtr[uv] = readString();
-                }
-            }
         }
     }
 
@@ -862,45 +960,49 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
     if (!readVarInt(mainId) || mainId >= protoCount) return 1;
     void *mainProto = protos[mainId];
 
-    void *envPtr = nullptr;
-    if (envIdx != 0) {
-        RawTValue *eo = indexToSlot(L, envIdx);
-        if (eo && eo->tt == AETHERIC_LUA_TTABLE) {
-            envPtr = reinterpret_cast<void *>(static_cast<uintptr_t>(eo->value));
-        }
-    }
-    if (!envPtr) {
-        envPtr = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(L) + off->luaStateGt);
-    }
-
     void *cl = gAPI.luaFNewLclosure(L, 0, envPtr, mainProto);
     if (!cl) return 1;
 
-    RawTValue *t = stackTop(L);
-    t->value = reinterpret_cast<uint64_t>(cl);
-    t->extra = 0;
-    t->tt = AETHERIC_LUA_TFUNCTION;
-    setStackTop(L, t + 1);
+    if (gEnvAPI.pushnil && gEnvAPI.toobject) {
+        gEnvAPI.pushnil(L);
+        RawTValue *t = reinterpret_cast<RawTValue *>(gEnvAPI.toobject(L, -1));
+        if (t) {
+            t->value = reinterpret_cast<uint64_t>(cl);
+            t->extra = 0;
+            t->tt = AETHERIC_LUA_TFUNCTION;
+        }
+    } else {
+        RawTValue *t = stackTop(L);
+        t->value = reinterpret_cast<uint64_t>(cl);
+        t->extra = 0;
+        t->tt = AETHERIC_LUA_TFUNCTION;
+        setStackTop(L, t + 1);
+    }
     return 0;
 }
 
-bool compileForRoblox(const char *source, size_t sourceLen, std::string &outBytecode, std::string &outError) {
-    if (!source || sourceLen == 0) {
-        outError = "empty source";
-        return false;
-    }
+struct CompileJob {
+    const char *source;
+    size_t sourceLen;
+    std::string *outBytecode;
+    std::string *outError;
+    bool ok;
+};
+
+void compileForRobloxCore(CompileJob *job) {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     Luau::ParseOptions parseOptions;
-    Luau::ParseResult parseResult = Luau::Parser::parse(source, sourceLen, names, allocator, parseOptions);
+    Luau::ParseResult parseResult = Luau::Parser::parse(job->source, job->sourceLen, names, allocator, parseOptions);
     if (!parseResult.errors.empty()) {
         const Luau::ParseError &err = parseResult.errors.front();
-        outError = ":" + std::to_string(err.getLocation().begin.line + 1) + ": " + err.what();
-        return false;
+        *job->outError = ":" + std::to_string(err.getLocation().begin.line + 1) + ": " + err.what();
+        job->ok = false;
+        return;
     }
     try {
         Luau::CompileOptions opts;
-        opts.optimizationLevel = 2;
+        opts.optimizationLevel = (job->sourceLen > 48000) ? 1 : 2;
         opts.debugLevel = 1;
         opts.typeInfoLevel = 0;
         opts.coverageLevel = 0;
@@ -908,19 +1010,48 @@ bool compileForRoblox(const char *source, size_t sourceLen, std::string &outByte
         Luau::BytecodeBuilder bcb;
         bcb.setEncodeRobloxOpcodes(true);
         Luau::compileOrThrow(bcb, parseResult, names, opts);
-        outBytecode = bcb.getBytecode();
-        if (outBytecode.empty()) {
-            outError = "compile failed";
-            return false;
+        *job->outBytecode = bcb.getBytecode();
+        if (job->outBytecode->empty()) {
+            *job->outError = "compile failed";
+            job->ok = false;
+            return;
         }
-        return true;
+        job->ok = true;
     } catch (const Luau::CompileError &e) {
-        outError = ":" + std::to_string(e.getLocation().begin.line + 1) + ": " + e.what();
-        return false;
+        *job->outError = ":" + std::to_string(e.getLocation().begin.line + 1) + ": " + e.what();
+        job->ok = false;
     } catch (const std::exception &e) {
-        outError = e.what();
+        *job->outError = e.what();
+        job->ok = false;
+    }
+}
+
+void *compileForRobloxThreadEntry(void *arg) {
+    compileForRobloxCore(reinterpret_cast<CompileJob *>(arg));
+    return nullptr;
+}
+
+bool compileForRoblox(const char *source, size_t sourceLen, std::string &outBytecode, std::string &outError) {
+    if (!source || sourceLen == 0) {
+        outError = "empty source";
         return false;
     }
+    CompileJob job{source, sourceLen, &outBytecode, &outError, false};
+    if (sourceLen > 4096) {
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) == 0) {
+            pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
+            pthread_t tid = 0;
+            int rc = pthread_create(&tid, &attr, compileForRobloxThreadEntry, &job);
+            pthread_attr_destroy(&attr);
+            if (rc == 0 && tid) {
+                pthread_join(tid, nullptr);
+                return job.ok;
+            }
+        }
+    }
+    compileForRobloxCore(&job);
+    return job.ok;
 }
 
 std::string luaLongBracketEncode(const std::string &s) {
@@ -950,6 +1081,9 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
 
     std::string current = source;
     for (int pass = 0; pass < 3; pass++) {
+        if (current.size() > 32768) {
+            return current;
+        }
         std::smatch m;
         if (std::regex_match(current, m, standaloneRx) && m.size() >= 2) {
             std::string url = m[1].str();
@@ -974,6 +1108,9 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
         break;
     }
 
+    if (current.size() > 32768) {
+        return current;
+    }
     std::string rewritten;
     std::sregex_iterator begin(current.begin(), current.end(), inlineRx);
     std::sregex_iterator end;
@@ -1417,6 +1554,7 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
     AethericAttachThreadEnv(co);
 
     AethericCrashReporter::setBreadcrumb("execute:load");
+    gAPI.luaSetTop(co, 0);
     int loadStatus = bridgeDeserializeBytecode(co, "=Aetheric", item.bytecode.data(), item.bytecode.size(), 0);
     if (loadStatus != 0) {
         gAPI.luaSetTop(co, 0);
@@ -1452,6 +1590,7 @@ void detachLocked(bool clearQueue) {
     if (clearQueue) {
         gExecQueue.clear();
     }
+    AethericCrashReporter::setInSession(false);
 }
 
 }

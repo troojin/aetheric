@@ -87,6 +87,7 @@ void AethericMenu::configure() {
 void AethericMenu::onSessionStarted() {
     AETH_LOGI("AethericMenu::onSessionStarted");
     AethericCrashReporter::rearm();
+    AethericCrashReporter::setInSession(true);
     AethericCrashReporter::setBreadcrumb("session:started");
     if (gSessionActive.exchange(true)) {
         return;
@@ -100,6 +101,7 @@ void AethericMenu::onSessionStarted() {
 
 void AethericMenu::onSessionEnded() {
     AETH_LOGI("AethericMenu::onSessionEnded");
+    AethericCrashReporter::setInSession(false);
     gSessionActive.store(false);
     gAutoexecRan.store(false);
     ++gAttachGen;

@@ -657,6 +657,16 @@ int l_crypt_generatekey(lua_State *L) {
     return 1;
 }
 
+int l_crypt_random(lua_State *L) {
+    int isnum = 0;
+    int count = gEnvLua.tointegerx(L, 1, &isnum);
+    if (!isnum || count < 0 || count > 1048576) return envRaiseError(L, "invalid random byte count");
+    std::vector<uint8_t> buf(static_cast<size_t>(count));
+    if (count > 0) randomBytes(buf.data(), buf.size());
+    gEnvLua.pushlstring(L, reinterpret_cast<const char *>(buf.data()), buf.size());
+    return 1;
+}
+
 std::string workspaceRel(lua_State *L, int idx) {
     size_t len = 0;
     const char *s = gEnvLua.tolstring(L, idx, &len);
@@ -1043,12 +1053,14 @@ void envRegisterCryptAndCodecLibs(lua_State *L, int envIdx) {
     static const char *const kHmac[] = {"crypt.hmac"};
     static const char *const kGenB[] = {"crypt.generatebytes"};
     static const char *const kGenK[] = {"crypt.generatekey"};
+    static const char *const kRand[] = {"crypt.random"};
     envRegisterAliases(L, kEnc, 1, l_crypt_encrypt);
     envRegisterAliases(L, kDec, 1, l_crypt_decrypt);
     envRegisterAliases(L, kHash, 1, l_crypt_hash);
     envRegisterAliases(L, kHmac, 1, l_crypt_hmac);
     envRegisterAliases(L, kGenB, 1, l_crypt_generatebytes);
     envRegisterAliases(L, kGenK, 1, l_crypt_generatekey);
+    envRegisterAliases(L, kRand, 1, l_crypt_random);
     gEnvLua.settop(L, envIdx);
 }
 
@@ -1064,6 +1076,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "listfiles", l_listfiles);
     envRegisterFunction(L, envIdx, "loadfile", l_loadfile);
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
+    envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "identifyexecutor", l_identifyexecutor);
     envRegisterFunction(L, envIdx, "getexecutorname", l_getexecutorname);
     envRegisterFunction(L, envIdx, "gethwid", l_gethwid);

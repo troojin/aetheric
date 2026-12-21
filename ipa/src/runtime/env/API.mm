@@ -11,6 +11,7 @@
 #include <mach-o/dyld.h>
 #include <os/lock.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
@@ -2153,6 +2154,59 @@ NSString *envPersistentHWID(void) {
     return cached;
 }
 
+static int l_bit_tobit(lua_State *L) {
+    int isnum = 0;
+    double d = gEnvLua.tonumberx(L, 1, &isnum);
+    if (!isnum) {
+        return envRaiseError(L, "bad argument #1 to 'tobit' (number expected)");
+    }
+    int32_t v = static_cast<int32_t>(static_cast<int64_t>(d));
+    gEnvLua.pushnumber(L, static_cast<double>(v));
+    return 1;
+}
+
+static int l_bit_bswap(lua_State *L) {
+    int isnum = 0;
+    double d = gEnvLua.tonumberx(L, 1, &isnum);
+    if (!isnum) {
+        return envRaiseError(L, "bad argument #1 to 'bswap' (number expected)");
+    }
+    uint32_t u = static_cast<uint32_t>(static_cast<int64_t>(d));
+    int32_t sw = static_cast<int32_t>(__builtin_bswap32(u));
+    gEnvLua.pushnumber(L, static_cast<double>(sw));
+    return 1;
+}
+
+static int l_bit_tohex(lua_State *L) {
+    int isnum = 0;
+    double d = gEnvLua.tonumberx(L, 1, &isnum);
+    if (!isnum) {
+        return envRaiseError(L, "bad argument #1 to 'tohex' (number expected)");
+    }
+    uint32_t u = static_cast<uint32_t>(static_cast<int64_t>(d));
+    int n = 8;
+    if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) != AETHERIC_LUA_TNIL) {
+        int nOk = 0;
+        n = gEnvLua.tointegerx(L, 2, &nOk);
+        if (!nOk) {
+            n = 8;
+        }
+    }
+    bool upper = (n < 0);
+    if (n < 0) n = -n;
+    if (n < 1) n = 1;
+    if (n > 8) n = 8;
+    if (n < 8) {
+        u &= (0xFFFFFFFFU >> ((8 - n) * 4));
+    }
+    char fmt[16];
+    snprintf(fmt, sizeof(fmt), "%%0%d%c", n, upper ? 'X' : 'x');
+    char buf[16];
+    snprintf(buf, sizeof(buf), fmt, u);
+    gEnvLua.pushstring(L, buf);
+    return 1;
+}
+
 void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
     if (!L || !api) {
         return;
@@ -2200,10 +2254,23 @@ void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
 
     gEnvLua.getfield(L, envIdx, "bit32");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int b32Idx = gEnvLua.gettop(L);
+        gEnvLua.createtable(L, 0, 16);
+        int bitIdx = gEnvLua.gettop(L);
+        gEnvLua.createtable(L, 0, 1);
+        gEnvLua.pushvalue(L, b32Idx);
+        gEnvLua.setfield(L, -2, "__index");
+        gEnvLua.setmetatable(L, bitIdx);
+        envRegisterFunction(L, bitIdx, "tobit", l_bit_tobit);
+        envRegisterFunction(L, bitIdx, "bswap", l_bit_bswap);
+        envRegisterFunction(L, bitIdx, "tohex", l_bit_tohex);
+        gEnvLua.getfield(L, b32Idx, "lrotate");
+        gEnvLua.setfield(L, bitIdx, "rol");
+        gEnvLua.getfield(L, b32Idx, "rrotate");
+        gEnvLua.setfield(L, bitIdx, "ror");
         gEnvLua.setfield(L, envIdx, "bit");
-    } else {
-        gEnvLua.settop(L, envIdx);
     }
+    gEnvLua.settop(L, envIdx);
 
     gEnvLua.getfield(L, envIdx, "_G");
     if (gEnvLua.type(L, -1) != AETHERIC_LUA_TTABLE) {

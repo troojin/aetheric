@@ -355,7 +355,7 @@ def inject_apk(apk_path, so_path, output_path, keep_package=False):
         zipalign = find_sdk_tool("zipalign")
         apksigner = find_sdk_tool("apksigner")
         if zipalign and apksigner:
-            subprocess.run([zipalign, "-p", "-f", "4", unaligned, output_path], check=True)
+            subprocess.run([zipalign, "-P", "16", "-f", "4", unaligned, output_path], check=True)
             os.remove(unaligned)
             keystore = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug.keystore")
             if ensure_keystore(keystore):
@@ -364,6 +364,9 @@ def inject_apk(apk_path, so_path, output_path, keep_package=False):
                     "--ks", keystore,
                     "--ks-pass", "pass:android",
                     "--key-pass", "pass:android",
+                    "--v1-signing-enabled", "true",
+                    "--v2-signing-enabled", "true",
+                    "--v3-signing-enabled", "true",
                     output_path,
                 ], check=True)
         else:

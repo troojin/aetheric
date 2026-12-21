@@ -113,9 +113,11 @@
         return resp;
     }
 
+    NSString *host = url.host.lowercaseString ?: @"";
+    BOOL isLoopback = ([host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] || [host isEqualToString:@"::1"]);
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = (method.length > 0 ? method.uppercaseString : @"GET");
-    req.timeoutInterval = 8.0;
+    req.timeoutInterval = isLoopback ? 1.0 : 8.0;
     for (NSString *k in headers) {
         id v = headers[k];
         if ([v isKindOfClass:[NSString class]]) {
@@ -152,7 +154,7 @@
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)));
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isLoopback ? 1 : 10) * NSEC_PER_SEC)));
     return resp;
 }
 

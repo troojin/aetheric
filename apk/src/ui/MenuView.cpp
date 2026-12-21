@@ -1,5 +1,6 @@
 #include "ui/MenuView.h"
 #include "common/Log.h"
+#include "fs/VirtualFS.h"
 #include "ui/AethericIconData.h"
 #include "ui/BridgeDex.h"
 #include "ui/StarfieldData.h"
@@ -25,6 +26,7 @@ bool gBridgeInstalled = false;
 std::function<void(const std::string &)> gOnRunScript;
 std::vector<std::pair<std::string, std::string>> gPendingLogs;
 std::vector<std::string> gPendingRobloxLogs;
+std::string gPendingCrashReport;
 bool gAntiAfk = true;
 bool gBgKeepAlive = true;
 
@@ -71,39 +73,80 @@ jobject getApplicationContext(JNIEnv *env) {
 
 void ensureDebugLogFile(JNIEnv *env, jobject ctx) {
     static bool sPathSet = false;
-    if (sPathSet || !env) return;
+    static bool sFilesSet = false;
+    if ((sPathSet && sFilesSet) || !env) return;
     jobject localCtx = ctx ? nullptr : getApplicationContext(env);
     jobject useCtx = ctx ? ctx : localCtx;
     if (!useCtx) return;
 
     jclass ctxCls = env->GetObjectClass(useCtx);
-    jmethodID extMid = ctxCls ? env->GetMethodID(ctxCls, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;") : nullptr;
-    jobject dir = extMid ? env->CallObjectMethod(useCtx, extMid, nullptr) : nullptr;
-    clearException(env, "getExternalFilesDir");
-    if (ctxCls) env->DeleteLocalRef(ctxCls);
-    if (dir) {
-        jclass fileCls = env->GetObjectClass(dir);
-        jmethodID absMid = fileCls ? env->GetMethodID(fileCls, "getAbsolutePath", "()Ljava/lang/String;") : nullptr;
-        jstring jpath = absMid ? reinterpret_cast<jstring>(env->CallObjectMethod(dir, absMid)) : nullptr;
-        clearException(env, "getAbsolutePath");
-        if (fileCls) env->DeleteLocalRef(fileCls);
-        if (jpath) {
-            const char *utf = env->GetStringUTFChars(jpath, nullptr);
-            if (utf) {
-                std::string full = std::string(utf) + "/aetheric_debug.txt";
-                env->ReleaseStringUTFChars(jpath, utf);
-                sPathSet = true;
-                aethSetDebugLogPath(full);
-                AETH_LOGI("Debug log path: %s", full.c_str());
+    if (!sFilesSet) {
+        jmethodID filesMid = ctxCls ? env->GetMethodID(ctxCls, "getFilesDir", "()Ljava/io/File;") : nullptr;
+        jobject filesDir = filesMid ? env->CallObjectMethod(useCtx, filesMid) : nullptr;
+        clearException(env, "getFilesDir");
+        if (filesDir) {
+            jclass fCls = env->GetObjectClass(filesDir);
+            jmethodID absMid = fCls ? env->GetMethodID(fCls, "getAbsolutePath", "()Ljava/lang/String;") : nullptr;
+            jstring jpath = absMid ? reinterpret_cast<jstring>(env->CallObjectMethod(filesDir, absMid)) : nullptr;
+            clearException(env, "getFilesDir.getAbsolutePath");
+            if (fCls) env->DeleteLocalRef(fCls);
+            if (jpath) {
+                const char *utf = env->GetStringUTFChars(jpath, nullptr);
+                if (utf) {
+                    std::string root = std::string(utf) + "/Aetheric";
+                    env->ReleaseStringUTFChars(jpath, utf);
+                    sFilesSet = true;
+                    AethericVirtualFS::shared().setRootPath(root);
+                    AethericCrashReporter::setStorageDir(AethericVirtualFS::shared().workspacePath());
+                    AETH_LOGI("VirtualFS root: %s", root.c_str());
+                }
+                env->DeleteLocalRef(jpath);
             }
-            env->DeleteLocalRef(jpath);
+            env->DeleteLocalRef(filesDir);
         }
-        env->DeleteLocalRef(dir);
     }
+    if (!sPathSet) {
+        jmethodID extMid = ctxCls ? env->GetMethodID(ctxCls, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;") : nullptr;
+        jobject dir = extMid ? env->CallObjectMethod(useCtx, extMid, nullptr) : nullptr;
+        clearException(env, "getExternalFilesDir");
+        if (dir) {
+            jclass fileCls = env->GetObjectClass(dir);
+            jmethodID absMid = fileCls ? env->GetMethodID(fileCls, "getAbsolutePath", "()Ljava/lang/String;") : nullptr;
+            jstring jpath = absMid ? reinterpret_cast<jstring>(env->CallObjectMethod(dir, absMid)) : nullptr;
+            clearException(env, "getAbsolutePath");
+            if (fileCls) env->DeleteLocalRef(fileCls);
+            if (jpath) {
+                const char *utf = env->GetStringUTFChars(jpath, nullptr);
+                if (utf) {
+                    std::string full = std::string(utf) + "/aetheric_debug.txt";
+                    env->ReleaseStringUTFChars(jpath, utf);
+                    sPathSet = true;
+                    aethSetDebugLogPath(full);
+                    AETH_LOGI("Debug log path: %s", full.c_str());
+                }
+                env->DeleteLocalRef(jpath);
+            }
+            env->DeleteLocalRef(dir);
+        }
+    }
+    if (ctxCls) env->DeleteLocalRef(ctxCls);
     if (localCtx) env->DeleteLocalRef(localCtx);
 }
 
-jobject getCurrentActivity(JNIEnv *env) {
+bool isActivityUsable(JNIEnv *env, jobject act) {
+    if (!env || !act) return false;
+    jclass cls = env->GetObjectClass(act);
+    jmethodID finMid = cls ? env->GetMethodID(cls, "isFinishing", "()Z") : nullptr;
+    jboolean finishing = finMid ? env->CallBooleanMethod(act, finMid) : JNI_FALSE;
+    clearException(env, "isFinishing");
+    jmethodID desMid = cls ? env->GetMethodID(cls, "isDestroyed", "()Z") : nullptr;
+    jboolean destroyed = desMid ? env->CallBooleanMethod(act, desMid) : JNI_FALSE;
+    clearException(env, "isDestroyed");
+    if (cls) env->DeleteLocalRef(cls);
+    return !finishing && !destroyed;
+}
+
+jobject getCurrentActivity(JNIEnv *env, bool allowSplash = false) {
     if (!env) {
         AETH_LOGW("getCurrentActivity: env is null");
         return nullptr;
@@ -167,6 +210,36 @@ jobject getCurrentActivity(JNIEnv *env) {
         env->DeleteLocalRef(recClass);
         env->DeleteLocalRef(rec);
         if (act) {
+            if (!isActivityUsable(env, act)) {
+                env->DeleteLocalRef(act);
+                continue;
+            }
+            if (!allowSplash) {
+                jclass aCls = env->GetObjectClass(act);
+                jmethodID gCls = aCls ? env->GetMethodID(aCls, "getClass", "()Ljava/lang/Class;") : nullptr;
+                jobject cObj = gCls ? env->CallObjectMethod(act, gCls) : nullptr;
+                clearException(env, "getClass.splash");
+                bool isSplash = false;
+                if (cObj) {
+                    jclass cCls = env->GetObjectClass(cObj);
+                    jmethodID nmMid = cCls ? env->GetMethodID(cCls, "getName", "()Ljava/lang/String;") : nullptr;
+                    jstring jn = nmMid ? reinterpret_cast<jstring>(env->CallObjectMethod(cObj, nmMid)) : nullptr;
+                    clearException(env, "getName.splash");
+                    if (jn) {
+                        const char *u = env->GetStringUTFChars(jn, nullptr);
+                        if (u && strstr(u, "ActivitySplash") != nullptr) isSplash = true;
+                        if (u) env->ReleaseStringUTFChars(jn, u);
+                        env->DeleteLocalRef(jn);
+                    }
+                    if (cCls) env->DeleteLocalRef(cCls);
+                    env->DeleteLocalRef(cObj);
+                }
+                if (aCls) env->DeleteLocalRef(aCls);
+                if (isSplash) {
+                    env->DeleteLocalRef(act);
+                    continue;
+                }
+            }
             if (!paused) {
                 if (found) {
                     env->DeleteLocalRef(found);
@@ -184,7 +257,7 @@ jobject getCurrentActivity(JNIEnv *env) {
     env->DeleteLocalRef(itClass);
     env->DeleteLocalRef(it);
     if (!found) {
-        AETH_LOGW("getCurrentActivity: no activity found in mActivities");
+        AETH_LOGW("getCurrentActivity: no usable activity (allowSplash=%d)", allowSplash ? 1 : 0);
     } else {
         jclass actCls = env->GetObjectClass(found);
         jmethodID getNameMid = actCls ? env->GetMethodID(actCls, "getClass", "()Ljava/lang/Class;") : nullptr;
@@ -339,7 +412,43 @@ void JNICALL nativeOnSendCrash(JNIEnv *env, jclass clazz, jstring jreport) {
     }
     std::string report(raw);
     env->ReleaseStringUTFChars(jreport, raw);
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        gPendingCrashReport.clear();
+    }
     AethericCrashReporter::sendCrashReportToWebhook(report);
+}
+
+void JNICALL nativeRecordJavaCrash(JNIEnv *env, jclass clazz, jstring jreport) {
+    (void)clazz;
+    if (!jreport) return;
+    const char *raw = env->GetStringUTFChars(jreport, nullptr);
+    if (!raw) return;
+    std::string report(raw);
+    env->ReleaseStringUTFChars(jreport, raw);
+    AethericCrashReporter::recordExternalCrash(report);
+}
+
+void JNICALL nativeSetForeground(JNIEnv *env, jclass clazz, jboolean fg) {
+    (void)env;
+    (void)clazz;
+    AethericCrashReporter::setInForeground(fg == JNI_TRUE);
+}
+
+void JNICALL nativeHeartbeatAck(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    AethericCrashReporter::noteMainHeartbeat();
+}
+
+void JNICALL nativeOnAppForeground(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    AethericCrashReporter::setInForeground(true);
+    std::string pending = AethericCrashReporter::consumePendingCrashReport();
+    if (!pending.empty()) {
+        ModMenuManager::showPendingCrashAlert(pending);
+    }
 }
 
 bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
@@ -402,8 +511,12 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
         {"nativeOnSetting", "(Ljava/lang/String;Z)V", reinterpret_cast<void *>(nativeOnSetting)},
         {"nativeAppendLog", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeAppendLog)},
         {"nativeOnSendCrash", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeOnSendCrash)},
+        {"nativeRecordJavaCrash", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeRecordJavaCrash)},
+        {"nativeSetForeground", "(Z)V", reinterpret_cast<void *>(nativeSetForeground)},
+        {"nativeHeartbeatAck", "()V", reinterpret_cast<void *>(nativeHeartbeatAck)},
+        {"nativeOnAppForeground", "()V", reinterpret_cast<void *>(nativeOnAppForeground)},
     };
-    if (env->RegisterNatives(loaded, methods, 4) != 0) {
+    if (env->RegisterNatives(loaded, methods, 8) != 0) {
         clearException(env, "RegisterNatives(AethericBridge)");
         AETH_LOGE("ensureBridgeLoaded: RegisterNatives failed");
         env->DeleteLocalRef(loaded);
@@ -441,19 +554,6 @@ void resetBridgeFields(JNIEnv *env, jclass cls) {
     jfieldID instFid = env->GetStaticFieldID(cls, "sInstalled", "Z");
     if (instFid) env->SetStaticBooleanField(cls, instFid, JNI_FALSE);
     clearException(env, "reset sInstalled");
-}
-
-bool isActivityUsable(JNIEnv *env, jobject act) {
-    if (!env || !act) return false;
-    jclass cls = env->GetObjectClass(act);
-    jmethodID finMid = cls ? env->GetMethodID(cls, "isFinishing", "()Z") : nullptr;
-    jboolean finishing = finMid ? env->CallBooleanMethod(act, finMid) : JNI_FALSE;
-    clearException(env, "isFinishing");
-    jmethodID desMid = cls ? env->GetMethodID(cls, "isDestroyed", "()Z") : nullptr;
-    jboolean destroyed = desMid ? env->CallBooleanMethod(act, desMid) : JNI_FALSE;
-    clearException(env, "isDestroyed");
-    if (cls) env->DeleteLocalRef(cls);
-    return !finishing && !destroyed;
 }
 
 bool installOnActivity(JNIEnv *env, jobject act) {
@@ -553,6 +653,30 @@ void flushPendingLogsToUi() {
 
 void showNativeToast(JNIEnv *env, jobject ctx, const char *msg);
 
+void tryFlushCrashAlertOnWatcher(JNIEnv *env) {
+    std::string pending;
+    jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        if (gPendingCrashReport.empty() || !gBridgeClass) return;
+        pending = gPendingCrashReport;
+        cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
+    }
+    if (!cls) return;
+    jobject act = getCurrentActivity(env, true);
+    if (act) {
+        jmethodID mid = env->GetStaticMethodID(cls, "showCrashAlert", "(Landroid/app/Activity;Ljava/lang/String;)V");
+        if (mid) {
+            jstring jrep = env->NewStringUTF(pending.c_str());
+            env->CallStaticVoidMethod(cls, mid, act, jrep);
+            env->DeleteLocalRef(jrep);
+        }
+        clearException(env, "tryFlushCrashAlertOnWatcher");
+        env->DeleteLocalRef(act);
+    }
+    env->DeleteLocalRef(cls);
+}
+
 void *activityWatcherThread(void *arg) {
     (void)arg;
     while (true) {
@@ -560,7 +684,7 @@ void *activityWatcherThread(void *arg) {
         bool didAttach = false;
         JNIEnv *env = attachEnv(didAttach);
         if (!env) continue;
-        jobject act = getCurrentActivity(env);
+        jobject act = getCurrentActivity(env, false);
         if (act) {
             ensureDebugLogFile(env, act);
             bool needsInstall = false;
@@ -579,6 +703,7 @@ void *activityWatcherThread(void *arg) {
             }
             env->DeleteLocalRef(act);
         }
+        tryFlushCrashAlertOnWatcher(env);
         detachEnv(didAttach);
     }
     return nullptr;
@@ -624,6 +749,39 @@ void showNativeToast(JNIEnv *env, jobject ctx, const char *msg) {
     env->DeleteLocalRef(toastCls);
 }
 
+void ModMenuManager::installEarlyGuards() {
+    bool didAttach = false;
+    JNIEnv *env = attachEnv(didAttach);
+    if (!env) {
+        AETH_LOGW("installEarlyGuards: attachEnv null");
+        return;
+    }
+    jobject app = getApplicationContext(env);
+    if (app) {
+        ensureDebugLogFile(env, app);
+        if (ensureBridgeLoaded(env, app)) {
+            jclass cls = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(gUiMutex);
+                if (gBridgeClass) cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
+            }
+            if (cls) {
+                jmethodID mid = env->GetStaticMethodID(cls, "installRuntimeGuards", "(Landroid/content/Context;)V");
+                clearException(env, "GetStaticMethodID(installRuntimeGuards)");
+                if (mid) {
+                    env->CallStaticVoidMethod(cls, mid, app);
+                    clearException(env, "installRuntimeGuards");
+                }
+                env->DeleteLocalRef(cls);
+            }
+        }
+        env->DeleteLocalRef(app);
+    } else {
+        ensureDebugLogFile(env, nullptr);
+    }
+    detachEnv(didAttach);
+}
+
 void ModMenuManager::setup() {
     AETH_LOGI("ModMenuManager::setup: start gVm=%p", reinterpret_cast<void *>(gVm));
     bool didAttach = false;
@@ -632,7 +790,7 @@ void ModMenuManager::setup() {
         AETH_LOGE("ModMenuManager::setup: attachEnv returned null");
     } else {
         ensureDebugLogFile(env, nullptr);
-        jobject act = getCurrentActivity(env);
+        jobject act = getCurrentActivity(env, false);
         if (!act) {
             AETH_LOGW("ModMenuManager::setup: getCurrentActivity returned null, will retry in watcher");
         } else {
@@ -643,6 +801,7 @@ void ModMenuManager::setup() {
             }
             env->DeleteLocalRef(act);
         }
+        tryFlushCrashAlertOnWatcher(env);
         detachEnv(didAttach);
     }
 
@@ -806,18 +965,21 @@ void ModMenuManager::appendRobloxLog(const std::string &line) {
 
 void ModMenuManager::showPendingCrashAlert(const std::string &report) {
     if (report.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(gUiMutex);
+        gPendingCrashReport = report;
+    }
     bool didAttach = false;
     JNIEnv *env = attachEnv(didAttach);
     if (!env) return;
     jclass cls = nullptr;
-    jobject act = nullptr;
     {
         std::lock_guard<std::mutex> lock(gUiMutex);
-        if (gBridgeClass && gActivity) {
+        if (gBridgeClass) {
             cls = reinterpret_cast<jclass>(env->NewLocalRef(gBridgeClass));
-            act = env->NewLocalRef(gActivity);
         }
     }
+    jobject act = getCurrentActivity(env, true);
     if (cls && act) {
         jmethodID mid = env->GetStaticMethodID(cls, "showCrashAlert", "(Landroid/app/Activity;Ljava/lang/String;)V");
         if (mid) {
