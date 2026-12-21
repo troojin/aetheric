@@ -74,6 +74,11 @@ void logJobIfNew(void *job, const void *stats) {
 }
 
 uint64_t hook_whsj_step(void *job, const void *stats) {
+    static std::once_flag sStepOnce;
+    std::call_once(sStepOnce, []() {
+        AethericCrashReporter::ensureSignalHandlers();
+        AethericCrashReporter::setBreadcrumb("app:whsj_step");
+    });
     logJobIfNew(job, stats);
     FnWHSJStep orig = gOrigWhsjStep;
     uint64_t res = orig ? orig(job, stats) : 0;
@@ -96,6 +101,7 @@ bool tryInstallWhsjHook() {
     }
     gRobloxBase = base;
     AethericCrashReporter::setRobloxBase(base);
+    AethericCrashReporter::ensureSignalHandlers();
     const AethericOffsets::VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.750.2046");
     if (!off || !off->whsjVtable) {
         AETH_LOGE("tryInstallWhsjHook: missing whsjVtable offset (off=%p)", reinterpret_cast<const void *>(off));
@@ -110,13 +116,15 @@ bool tryInstallWhsjHook() {
         pageSize = 4096;
     }
     uintptr_t pageStart = slotAddr & ~(static_cast<uintptr_t>(pageSize) - 1);
+    uintptr_t pageEnd = (slotAddr + sizeof(void *) - 1) & ~(static_cast<uintptr_t>(pageSize) - 1);
+    size_t protLen = static_cast<size_t>((pageEnd - pageStart) + static_cast<uintptr_t>(pageSize));
     AETH_LOGI("tryInstallWhsjHook: base=0x%llx vtable=%p slot=%zu slotAddr=0x%llx pageStart=0x%llx",
               static_cast<unsigned long long>(base),
               reinterpret_cast<void *>(vtable),
               slot,
               static_cast<unsigned long long>(slotAddr),
               static_cast<unsigned long long>(pageStart));
-    if (mprotect(reinterpret_cast<void *>(pageStart), static_cast<size_t>(pageSize), PROT_READ | PROT_WRITE) != 0) {
+    if (mprotect(reinterpret_cast<void *>(pageStart), protLen, PROT_READ | PROT_WRITE) != 0) {
         int err = errno;
         AETH_LOGE("tryInstallWhsjHook: mprotect failed errno=%d (%s)", err, strerror(err));
         return false;
@@ -130,6 +138,8 @@ bool tryInstallWhsjHook() {
         __builtin___clear_cache(reinterpret_cast<char *>(slotAddr), reinterpret_cast<char *>(slotAddr + sizeof(void *)));
     }
     gHookInstalled = true;
+    AethericCrashReporter::ensureSignalHandlers();
+    AethericCrashReporter::setBreadcrumb("app:whsj_hooked");
     AETH_LOGI("tryInstallWhsjHook: Android WHSJ hook installed at base=0x%llx", static_cast<unsigned long long>(base));
     return true;
 }
@@ -140,14 +150,16 @@ void installAndroidHooks() {
     AETH_LOGI("installAndroidHooks: trying immediate hook");
     if (!tryInstallWhsjHook()) {
         std::thread([]() {
-            for (int i = 0; i < 30; i++) {
-                usleep(500000);
-                AETH_LOGI("installAndroidHooks: retry %d/30", i + 1);
+            for (int i = 0; i < 150; i++) {
+                usleep(100000);
+                if (i == 0 || (i + 1) % 10 == 0) {
+                    AETH_LOGI("installAndroidHooks: retry %d/150", i + 1);
+                }
                 if (tryInstallWhsjHook()) {
                     return;
                 }
             }
-            AETH_LOGE("installAndroidHooks: gave up after 30 retries");
+            AETH_LOGE("installAndroidHooks: gave up after 150 retries");
         }).detach();
     }
 }

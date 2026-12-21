@@ -1,4 +1,5 @@
 #include <android/log.h>
+#include <atomic>
 #include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
@@ -15,6 +16,8 @@
 namespace {
 
 using FnGetCreatedJavaVMs = jint (*)(JavaVM **, jsize, jsize *);
+
+std::atomic<JavaVM *> gEarlyJavaVM{nullptr};
 
 JavaVM *findJavaVM() {
     auto trySym = [](void *handle, const char *libName) -> JavaVM * {
@@ -60,11 +63,21 @@ JavaVM *findJavaVM() {
 }
 
 void ensureJavaVM() {
-    JavaVM *vm = findJavaVM();
+    JavaVM *vm = gEarlyJavaVM.load(std::memory_order_acquire);
+    for (int i = 0; i < 50 && !vm; i++) {
+        usleep(10000);
+        vm = gEarlyJavaVM.load(std::memory_order_acquire);
+    }
+    if (!vm) {
+        vm = findJavaVM();
+    }
     if (!vm) {
         for (int i = 0; i < 35 && !vm; i++) {
             usleep(150000);
-            vm = findJavaVM();
+            vm = gEarlyJavaVM.load(std::memory_order_acquire);
+            if (!vm) {
+                vm = findJavaVM();
+            }
         }
     }
     if (vm) {
@@ -91,9 +104,12 @@ void *initThread(void *arg) {
     installAndroidHooks();
     AethericCrashReporter::setBreadcrumb("app:hooks_installed");
     AETH_LOGI("initThread: calling AethericMenu::configure");
+    AethericCrashReporter::setBreadcrumb("app:menu_configure");
     AethericMenu::configure();
     AETH_LOGI("initThread: calling ModMenuManager::setup");
+    AethericCrashReporter::setBreadcrumb("app:ui_setup");
     ModMenuManager::setup();
+    AethericCrashReporter::setBreadcrumb("app:init_done");
     AETH_LOGI("initThread: finished");
     return nullptr;
 }
@@ -116,6 +132,7 @@ __attribute__((constructor)) void aethericEntry(void) {
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     AETH_LOGI("JNI_OnLoad: vm=%p", (void *)vm);
+    gEarlyJavaVM.store(vm, std::memory_order_release);
     AethericNetworking::setJavaVM(vm);
     ModMenuManager::setJavaVM(vm);
     return JNI_VERSION_1_6;

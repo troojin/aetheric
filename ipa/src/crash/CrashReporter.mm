@@ -789,7 +789,7 @@ static void postWebhookWithAvatar(NSString *report,
                                   NSString *discordDisplayName,
                                   NSString *discordUserId,
                                   NSString *discordAvatarUrl) {
-    NSURL *url = [NSURL URLWithString:@"https://discord.com/api/webhooks/1584313841540538419/cmaJ_3_v85C7_MSXlf7OZmLm5nC3kJRXZBHS5JaiMt0WB54Cd9aSx0LO6eAEOHXTH1Lp"];
+    NSURL *url = [NSURL URLWithString:@"https://api.aethericed.xyz/crash-report"];
     if (!url || report.length == 0) {
         return;
     }
@@ -798,7 +798,7 @@ static void postWebhookWithAvatar(NSString *report,
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
-        @{@"name": @"Aetheric", @"value": @"1.01", @"inline": @YES},
+        @{@"name": @"Aetheric", @"value": @"1.02", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},

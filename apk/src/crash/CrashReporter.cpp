@@ -23,7 +23,7 @@
 namespace {
 
 static constexpr const char *kCrashWebhookUrl =
-    "https://discord.com/api/webhooks/1584313841540538419/cmaJ_3_v85C7_MSXlf7OZmLm5nC3kJRXZBHS5JaiMt0WB54Cd9aSx0LO6eAEOHXTH1Lp";
+    "https://api.aethericed.xyz/crash-report";
 
 char gCrashPath[512] = {};
 char gStatePath[512] = {};
@@ -34,6 +34,10 @@ uintptr_t gAethericBase = 0;
 volatile sig_atomic_t gCrashHandling = 0;
 volatile sig_atomic_t gInForeground = 1;
 bool gInstalled = false;
+struct sigaction gOldActions[64] = {};
+std::mutex gSigMutex;
+uint8_t gAltStack[65536] = {};
+bool gAltStackReady = false;
 uint64_t gStartMs = 0;
 uint64_t gStageStartMs = 0;
 uint64_t gIdlePumps = 0;
@@ -193,7 +197,55 @@ const char *signalName(int sig) {
     }
 }
 
+void callOldAction(int sig, siginfo_t *info, void *uctx) {
+    if (sig <= 0 || sig >= 64) {
+        _exit(1);
+    }
+    const struct sigaction &old = gOldActions[sig];
+    if ((old.sa_flags & SA_SIGINFO) && old.sa_sigaction) {
+        old.sa_sigaction(sig, info, uctx);
+        return;
+    }
+    if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN && old.sa_handler != nullptr) {
+        old.sa_handler(sig);
+        return;
+    }
+    sigaction(sig, &old, nullptr);
+    raise(sig);
+}
+
+bool shouldForwardToRuntime(int sig, void *uctx) {
+    if ((sig != SIGSEGV && sig != SIGBUS) || !uctx || sig <= 0 || sig >= 64) {
+        return false;
+    }
+    const struct sigaction &old = gOldActions[sig];
+    bool hasCustomOld = ((old.sa_flags & SA_SIGINFO) && old.sa_sigaction != nullptr) ||
+                        (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN && old.sa_handler != nullptr);
+    if (!hasCustomOld) {
+        return false;
+    }
+    auto *uc = reinterpret_cast<ucontext_t *>(uctx);
+    uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+    if (gAethericBase && pc >= gAethericBase && pc < gAethericBase + 0x2000000ULL) {
+        return false;
+    }
+    if (gRobloxBase && pc >= gRobloxBase && pc < gRobloxBase + 0x10000000ULL) {
+        return false;
+    }
+    Dl_info dli {};
+    if (dladdr(reinterpret_cast<const void *>(pc), &dli) && dli.dli_fname) {
+        if (strstr(dli.dli_fname, "libaetheric") != nullptr || strstr(dli.dli_fname, "libroblox") != nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void signalHandler(int sig, siginfo_t *info, void *uctx) {
+    if (shouldForwardToRuntime(sig, uctx)) {
+        callOldAction(sig, info, uctx);
+        return;
+    }
     if (__sync_lock_test_and_set(&gCrashHandling, 1) != 0) {
         _exit(1);
     }
@@ -232,7 +284,11 @@ void signalHandler(int sig, siginfo_t *info, void *uctx) {
         close(fd);
     }
     unlink(gStatePath);
-    signal(sig, SIG_DFL);
+    if (sig > 0 && sig < 64) {
+        sigaction(sig, &gOldActions[sig], nullptr);
+    } else {
+        signal(sig, SIG_DFL);
+    }
     raise(sig);
 }
 
@@ -480,6 +536,7 @@ void *watchdogThreadMain(void *arg) {
     __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
     while (true) {
         usleep(1000000);
+        AethericCrashReporter::ensureSignalHandlers();
         if (!gInForeground || gCrashHandling) {
             __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
             continue;
@@ -487,6 +544,194 @@ void *watchdogThreadMain(void *arg) {
         checkFreezeState(4500ULL, 9000ULL, 10000ULL);
     }
     return nullptr;
+}
+
+const char *exitReasonName(int reason) {
+    switch (reason) {
+        case 1: return "EXIT_SELF";
+        case 2: return "SIGNALED";
+        case 3: return "LOW_MEMORY";
+        case 4: return "CRASH";
+        case 5: return "CRASH_NATIVE";
+        case 6: return "ANR";
+        case 7: return "INITIALIZATION_FAILURE";
+        case 8: return "PERMISSION_CHANGE";
+        case 9: return "EXCESSIVE_RESOURCE_USAGE";
+        case 10: return "USER_REQUESTED";
+        case 11: return "USER_STOPPED";
+        case 12: return "DEPENDENCY_DIED";
+        case 13: return "OTHER";
+        case 14: return "FREEZER";
+        case 15: return "PACKAGE_STATE_CHANGE";
+        case 16: return "PACKAGE_UPDATED";
+        default: return "UNKNOWN";
+    }
+}
+
+std::string queryPreviousExitInfoFromJni() {
+    JavaVM *vm = AethericNetworking::javaVM();
+    if (!vm) return "";
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return "";
+        attached = true;
+    }
+    std::string out;
+    jclass verCls = env->FindClass("android/os/Build$VERSION");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); verCls = nullptr; }
+    jint sdkInt = 0;
+    if (verCls) {
+        jfieldID sdkFid = env->GetStaticFieldID(verCls, "SDK_INT", "I");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); sdkFid = nullptr; }
+        if (sdkFid) sdkInt = env->GetStaticIntField(verCls, sdkFid);
+        env->DeleteLocalRef(verCls);
+    }
+    if (sdkInt < 30) {
+        if (attached) vm->DetachCurrentThread();
+        return "";
+    }
+    jclass atCls = env->FindClass("android/app/ActivityThread");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); atCls = nullptr; }
+    jobject app = nullptr;
+    if (atCls) {
+        jmethodID curMid = env->GetStaticMethodID(atCls, "currentApplication", "()Landroid/app/Application;");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); curMid = nullptr; }
+        if (curMid) app = env->CallStaticObjectMethod(atCls, curMid);
+        if (env->ExceptionCheck()) { env->ExceptionClear(); app = nullptr; }
+        env->DeleteLocalRef(atCls);
+    }
+    if (app) {
+        jclass ctxCls = env->GetObjectClass(app);
+        jmethodID pkgMid = ctxCls ? env->GetMethodID(ctxCls, "getPackageName", "()Ljava/lang/String;") : nullptr;
+        jmethodID svcMid = ctxCls ? env->GetMethodID(ctxCls, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); pkgMid = nullptr; svcMid = nullptr; }
+        jstring pkgStr = pkgMid ? reinterpret_cast<jstring>(env->CallObjectMethod(app, pkgMid)) : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); pkgStr = nullptr; }
+        jstring svcKey = env->NewStringUTF("activity");
+        jobject am = (svcMid && svcKey) ? env->CallObjectMethod(app, svcMid, svcKey) : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); am = nullptr; }
+        if (svcKey) env->DeleteLocalRef(svcKey);
+        if (ctxCls) env->DeleteLocalRef(ctxCls);
+        if (am && pkgStr) {
+            jclass amCls = env->GetObjectClass(am);
+            jmethodID histMid = amCls ? env->GetMethodID(amCls, "getHistoricalProcessExitReasons", "(Ljava/lang/String;II)Ljava/util/List;") : nullptr;
+            if (env->ExceptionCheck()) { env->ExceptionClear(); histMid = nullptr; }
+            jobject list = histMid ? env->CallObjectMethod(am, histMid, pkgStr, 0, 2) : nullptr;
+            if (env->ExceptionCheck()) { env->ExceptionClear(); list = nullptr; }
+            if (amCls) env->DeleteLocalRef(amCls);
+            if (list) {
+                jclass listCls = env->GetObjectClass(list);
+                jmethodID sizeMid = listCls ? env->GetMethodID(listCls, "size", "()I") : nullptr;
+                jmethodID getMid = listCls ? env->GetMethodID(listCls, "get", "(I)Ljava/lang/Object;") : nullptr;
+                if (env->ExceptionCheck()) { env->ExceptionClear(); sizeMid = nullptr; getMid = nullptr; }
+                jint sz = sizeMid ? env->CallIntMethod(list, sizeMid) : 0;
+                if (env->ExceptionCheck()) { env->ExceptionClear(); sz = 0; }
+                if (sz > 0 && getMid) {
+                    jobject info = env->CallObjectMethod(list, getMid, 0);
+                    if (env->ExceptionCheck()) { env->ExceptionClear(); info = nullptr; }
+                    if (info) {
+                        jclass iCls = env->GetObjectClass(info);
+                        auto callInt = [&](const char *m) -> jint {
+                            jmethodID mid = iCls ? env->GetMethodID(iCls, m, "()I") : nullptr;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return -1; }
+                            jint v = mid ? env->CallIntMethod(info, mid) : -1;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return -1; }
+                            return v;
+                        };
+                        auto callLong = [&](const char *m) -> jlong {
+                            jmethodID mid = iCls ? env->GetMethodID(iCls, m, "()J") : nullptr;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return -1; }
+                            jlong v = mid ? env->CallLongMethod(info, mid) : -1;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return -1; }
+                            return v;
+                        };
+                        auto callStr = [&](const char *m) -> std::string {
+                            jmethodID mid = iCls ? env->GetMethodID(iCls, m, "()Ljava/lang/String;") : nullptr;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return ""; }
+                            jstring js = mid ? reinterpret_cast<jstring>(env->CallObjectMethod(info, mid)) : nullptr;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); return ""; }
+                            std::string s;
+                            if (js) {
+                                const char *u = env->GetStringUTFChars(js, nullptr);
+                                if (u) { s = u; env->ReleaseStringUTFChars(js, u); }
+                                env->DeleteLocalRef(js);
+                            }
+                            return s;
+                        };
+                        int reason = callInt("getReason");
+                        int status = callInt("getStatus");
+                        jlong pss = callLong("getPss");
+                        jlong rss = callLong("getRss");
+                        std::string desc = callStr("getDescription");
+                        std::string pname = callStr("getProcessName");
+                        out += "ExitInfo: " + std::string(exitReasonName(reason)) + " (" + std::to_string(reason) + ")";
+                        out += " status=" + std::to_string(status);
+                        if (!pname.empty()) out += " proc=" + pname;
+                        if (pss >= 0 || rss >= 0) {
+                            out += " pss=" + std::to_string(pss) + "KB rss=" + std::to_string(rss) + "KB";
+                        }
+                        if (!desc.empty()) {
+                            out += "\nExitDesc: " + desc;
+                        }
+                        jmethodID trMid = iCls ? env->GetMethodID(iCls, "getTraceInputStream", "()Ljava/io/InputStream;") : nullptr;
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); trMid = nullptr; }
+                        jobject is = trMid ? env->CallObjectMethod(info, trMid) : nullptr;
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); is = nullptr; }
+                        if (is) {
+                            jclass isCls = env->GetObjectClass(is);
+                            jmethodID readMid = isCls ? env->GetMethodID(isCls, "read", "([B)I") : nullptr;
+                            jmethodID closeMid = isCls ? env->GetMethodID(isCls, "close", "()V") : nullptr;
+                            if (env->ExceptionCheck()) { env->ExceptionClear(); readMid = nullptr; }
+                            jbyteArray arr = readMid ? env->NewByteArray(2048) : nullptr;
+                            if (arr) {
+                                std::string rawTrace;
+                                for (int iter = 0; iter < 4 && rawTrace.size() < 2048; iter++) {
+                                    jint n = env->CallIntMethod(is, readMid, arr);
+                                    if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+                                    if (n <= 0) break;
+                                    jbyte *elems = env->GetByteArrayElements(arr, nullptr);
+                                    if (elems) {
+                                        size_t take = static_cast<size_t>(n);
+                                        if (rawTrace.size() + take > 2048) take = 2048 - rawTrace.size();
+                                        rawTrace.append(reinterpret_cast<const char *>(elems), take);
+                                        env->ReleaseByteArrayElements(arr, elems, JNI_ABORT);
+                                    }
+                                }
+                                env->DeleteLocalRef(arr);
+                                if (!rawTrace.empty()) {
+                                    size_t printCnt = 0;
+                                    for (unsigned char c : rawTrace) {
+                                        if (c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c < 0x7f)) printCnt++;
+                                    }
+                                    if (printCnt * 100 >= rawTrace.size() * 80) {
+                                        out += "\nExitTrace:\n" + rawTrace;
+                                    } else {
+                                        out += "\nExitTraceBytes: " + std::to_string(rawTrace.size());
+                                    }
+                                }
+                            }
+                            if (closeMid) {
+                                env->CallVoidMethod(is, closeMid);
+                                if (env->ExceptionCheck()) env->ExceptionClear();
+                            }
+                            if (isCls) env->DeleteLocalRef(isCls);
+                            env->DeleteLocalRef(is);
+                        }
+                        if (iCls) env->DeleteLocalRef(iCls);
+                        env->DeleteLocalRef(info);
+                    }
+                }
+                if (listCls) env->DeleteLocalRef(listCls);
+                env->DeleteLocalRef(list);
+            }
+            env->DeleteLocalRef(am);
+        }
+        if (pkgStr) env->DeleteLocalRef(pkgStr);
+        env->DeleteLocalRef(app);
+    }
+    if (attached) vm->DetachCurrentThread();
+    return out;
 }
 
 std::string jsonEscape(const std::string &s) {
@@ -534,14 +779,17 @@ void AethericCrashReporter::install() {
 
     std::set_terminate(terminateHandler);
 
-    struct sigaction sa {};
-    sa.sa_sigaction = signalHandler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE};
-    for (int s : sigs) {
-        sigaction(s, &sa, nullptr);
+    if (!gAltStackReady) {
+        stack_t ss {};
+        ss.ss_sp = gAltStack;
+        ss.ss_size = sizeof(gAltStack);
+        ss.ss_flags = 0;
+        if (sigaltstack(&ss, nullptr) == 0) {
+            gAltStackReady = true;
+        }
     }
+
+    AethericCrashReporter::ensureSignalHandlers();
     if (!gInstalled) {
         gInstalled = true;
         atexit(onExitCheck);
@@ -555,6 +803,27 @@ void AethericCrashReporter::install() {
         }
     }
     AETH_LOGI("CrashReporter::install: armed base=0x%llx crashPath=%s", static_cast<unsigned long long>(gAethericBase), gCrashPath);
+}
+
+void AethericCrashReporter::ensureSignalHandlers() {
+    std::lock_guard<std::mutex> lock(gSigMutex);
+    struct sigaction sa {};
+    sa.sa_sigaction = signalHandler;
+    sa.sa_flags = SA_SIGINFO | (gAltStackReady ? SA_ONSTACK : 0);
+    sigemptyset(&sa.sa_mask);
+    int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE};
+    for (int s : sigs) {
+        struct sigaction cur {};
+        if (sigaction(s, nullptr, &cur) == 0) {
+            bool isOurs = ((cur.sa_flags & SA_SIGINFO) != 0 && cur.sa_sigaction == signalHandler);
+            if (!isOurs) {
+                if (s > 0 && s < 64) {
+                    gOldActions[s] = cur;
+                }
+                sigaction(s, &sa, nullptr);
+            }
+        }
+    }
 }
 
 void AethericCrashReporter::setStorageDir(const std::string &workspaceDir) {
@@ -624,6 +893,9 @@ void AethericCrashReporter::setBreadcrumb(const char *stage) {
     gTrailHead = (gTrailHead + 1) % kTrailCap;
     if (gTrailCount < kTrailCap) {
         gTrailCount++;
+    }
+    if (gInForeground && gStatePath[0] && strncmp(stage, "whsj:", 5) != 0) {
+        rearm();
     }
 }
 
@@ -730,6 +1002,10 @@ std::string AethericCrashReporter::consumePendingCrashReport() {
             if (!st.empty()) {
                 out = "Silent Force-Close (no signal/Java exception caught)\nStage: " + st +
                       "\nLastExec: " + std::string(gLastExec) + "\n";
+                std::string exitInfo = queryPreviousExitInfoFromJni();
+                if (!exitInfo.empty()) {
+                    out += exitInfo + "\n";
+                }
             }
         }
     }
@@ -835,7 +1111,7 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
 
     std::string desc = "```text\n" + clipped + "\n```";
     std::string fields = "[{\"name\":\"Roblox Account\",\"value\":\"" + jsonEscape(rbxFieldVal) + "\",\"inline\":false},"
-                         "{\"name\":\"Aetheric\",\"value\":\"1.01\",\"inline\":true},"
+                         "{\"name\":\"Aetheric\",\"value\":\"1.02\",\"inline\":true},"
                          "{\"name\":\"Platform\",\"value\":\"Android\",\"inline\":true}]";
     std::string crashEmbed = "{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
         jsonEscape(desc) + "\",\"color\":15548997,\"fields\":" + fields + authorBlock + thumbBlock + "}";
@@ -866,7 +1142,7 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
         embedsArr += "," + discEmbed;
     }
 
-    std::string payload = "{\"username\":\"Aetheric Crash Reporter\",\"embeds\":[" + embedsArr + "]}";
+    std::string payload = "{\"embeds\":[" + embedsArr + "]}";
 
     std::map<std::string, std::string> headers;
     headers["Content-Type"] = "application/json";

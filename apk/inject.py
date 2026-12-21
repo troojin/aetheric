@@ -35,7 +35,7 @@ def _encode_u16_len(val):
     return struct.pack("<H", val)
 
 
-def patch_axml_package(data, old_pkg, new_pkg):
+def patch_axml_package(data, old_pkg, new_pkg, extra_replacements=None):
     res_type, res_hdr_size, _ = struct.unpack_from("<HHI", data, 0)
     if res_type != 0x0003 or res_hdr_size != 8:
         raise RuntimeError("Invalid AndroidManifest.xml AXML header")
@@ -61,22 +61,28 @@ def patch_axml_package(data, old_pkg, new_pkg):
             char_len, p = _decode_u16_len(data, p)
             strings.append(data[p : p + char_len * 2].decode("utf-16-le", errors="replace"))
 
-    exact_or_suffixes = {
-        old_pkg,
-        old_pkg + ".permission.CONFIGURATION",
-        old_pkg + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-        old_pkg + ".androidx-startup",
-        old_pkg + ".ShellConfigurationProvider",
-        old_pkg + ".fileprovider",
-        old_pkg + ".persona.provider",
-        old_pkg + ".firebaseinitprovider",
-        old_pkg + ".gmasdk.isolate.init",
-        old_pkg + ".personasdk.isolate.init",
-    }
+    exact_or_suffixes = set()
+    if old_pkg and new_pkg:
+        exact_or_suffixes = {
+            old_pkg,
+            old_pkg + ".permission.CONFIGURATION",
+            old_pkg + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            old_pkg + ".androidx-startup",
+            old_pkg + ".ShellConfigurationProvider",
+            old_pkg + ".fileprovider",
+            old_pkg + ".persona.provider",
+            old_pkg + ".firebaseinitprovider",
+            old_pkg + ".gmasdk.isolate.init",
+            old_pkg + ".personasdk.isolate.init",
+            old_pkg + ".calling",
+        }
+    rep_map = dict(extra_replacements or {})
 
     patched = []
     for s in strings:
-        if s in exact_or_suffixes:
+        if s in rep_map:
+            patched.append(rep_map[s])
+        elif s in exact_or_suffixes:
             patched.append(new_pkg + s[len(old_pkg):])
         else:
             patched.append(s)
@@ -231,7 +237,7 @@ def patch_elf_needed_inplace(so_path, lib_name):
     if pad_off + len(lib_bytes) > rodata_start or any(b != 0 for b in data[pad_off : pad_off + len(lib_bytes)]):
         raise RuntimeError("Padding after .rela.plt is not empty")
 
-    target_slot = soname_pos if soname_pos is not None else flags1_pos
+    target_slot = flags1_pos if flags1_pos is not None else soname_pos
     if target_slot is None:
         raise RuntimeError("No replaceable .dynamic slot found")
 
@@ -257,6 +263,89 @@ def find_sdk_tool(name):
             if os.path.isfile(c) and c.lower().endswith((".exe", ".bat", "")):
                 return c
     return None
+
+
+def find_javac():
+    found = shutil.which("javac")
+    if found:
+        return found
+    candidates = [
+        r"C:\Program Files\Android\Android Studio\jbr\bin\javac.exe",
+        r"C:\Program Files\Android\Android Studio\jre\bin\javac.exe",
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def find_android_jar():
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    sdk_root = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or os.path.join(local_app, "Android", "Sdk")
+    if sdk_root and os.path.isdir(sdk_root):
+        candidates = sorted(glob.glob(os.path.join(sdk_root, "platforms", "android-*", "android.jar")), reverse=True)
+        for c in candidates:
+            if os.path.isfile(c):
+                return c
+    return None
+
+
+def build_loader_dex(work_dir):
+    javac = find_javac()
+    d8 = find_sdk_tool("d8")
+    android_jar = find_android_jar()
+    if not javac or not d8 or not android_jar:
+        raise RuntimeError(f"Missing DEX build tools (javac={javac}, d8={d8}, android_jar={android_jar})")
+
+    stub_src = os.path.join(work_dir, "stub_src", "androidx", "core", "app")
+    app_src = os.path.join(work_dir, "app_src", "androidx", "core", "app")
+    stub_cls = os.path.join(work_dir, "stub_cls")
+    app_cls = os.path.join(work_dir, "app_cls")
+    dex_out = os.path.join(work_dir, "dex_out")
+    for d in (stub_src, app_src, stub_cls, app_cls, dex_out):
+        os.makedirs(d, exist_ok=True)
+
+    stub_java = os.path.join(stub_src, "CoreComponentFactory.java")
+    with open(stub_java, "w", encoding="utf-8") as f:
+        f.write(
+            "package androidx.core.app;\n"
+            "import android.app.AppComponentFactory;\n"
+            "public class CoreComponentFactory extends AppComponentFactory {}\n"
+        )
+
+    app_java = os.path.join(app_src, "AethericAppFactory.java")
+    with open(app_java, "w", encoding="utf-8") as f:
+        f.write(
+            "package androidx.core.app;\n"
+            "public class AethericAppFactory extends CoreComponentFactory {\n"
+            "    static {\n"
+            "        try {\n"
+            "            System.loadLibrary(\"aetheric\");\n"
+            "        } catch (Throwable t) {\n"
+            "            android.util.Log.e(\"Aetheric\", \"loadLibrary aetheric failed\", t);\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+
+    subprocess.run(
+        [javac, "--release", "8", "-cp", android_jar, "-d", stub_cls, stub_java],
+        check=True,
+    )
+    cp = android_jar + os.pathsep + stub_cls
+    subprocess.run(
+        [javac, "--release", "8", "-cp", cp, "-d", app_cls, app_java],
+        check=True,
+    )
+    class_file = os.path.join(app_cls, "androidx", "core", "app", "AethericAppFactory.class")
+    subprocess.run(
+        [d8, "--release", "--min-api", "26", "--lib", android_jar, "--output", dex_out, class_file],
+        check=True,
+    )
+    dex_path = os.path.join(dex_out, "classes.dex")
+    if not os.path.isfile(dex_path):
+        raise RuntimeError("d8 did not produce classes.dex")
+    return dex_path
 
 
 def find_keytool():
@@ -311,17 +400,28 @@ def inject_apk(apk_path, so_path, output_path, keep_package=False):
 
         shutil.copy2(so_path, os.path.join(lib_dir, "libaetheric.so"))
 
-        patch_elf_needed_inplace(roblox_so, "libaetheric.so")
+        with tempfile.TemporaryDirectory() as dex_work:
+            loader_dex = build_loader_dex(dex_work)
+            dex_idx = 2
+            while os.path.isfile(os.path.join(tmp, f"classes{dex_idx}.dex")):
+                dex_idx += 1
+            shutil.copy2(loader_dex, os.path.join(tmp, f"classes{dex_idx}.dex"))
+
+        manifest_path = os.path.join(tmp, "AndroidManifest.xml")
+        factory_map = {
+            "androidx.core.app.CoreComponentFactory": "androidx.core.app.AethericAppFactory",
+        }
+        if os.path.isfile(manifest_path):
+            with open(manifest_path, "rb") as mf:
+                manifest_bytes = mf.read()
+            if keep_package:
+                patched_manifest = patch_axml_package(manifest_bytes, "", "", extra_replacements=factory_map)
+            else:
+                patched_manifest = patch_axml_package(manifest_bytes, "com.roblox.client", "com.troojin.aetheric.apk", extra_replacements=factory_map)
+            with open(manifest_path, "wb") as mf:
+                mf.write(patched_manifest)
 
         if not keep_package:
-            manifest_path = os.path.join(tmp, "AndroidManifest.xml")
-            if os.path.isfile(manifest_path):
-                with open(manifest_path, "rb") as mf:
-                    manifest_bytes = mf.read()
-                patched_manifest = patch_axml_package(manifest_bytes, "com.roblox.client", "com.troojin.aetheric.apk")
-                with open(manifest_path, "wb") as mf:
-                    mf.write(patched_manifest)
-
             arsc_path = os.path.join(tmp, "resources.arsc")
             if os.path.isfile(arsc_path):
                 with open(arsc_path, "rb") as af:

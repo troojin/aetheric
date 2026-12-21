@@ -6,6 +6,7 @@
 namespace AethericCrashReporter {
 
 void install();
+void ensureSignalHandlers();
 void setStorageDir(const std::string &workspaceDir);
 void setInForeground(bool fg);
 void rearm();

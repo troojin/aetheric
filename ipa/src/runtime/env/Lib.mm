@@ -861,7 +861,7 @@ static NSMutableDictionary<NSString *, NSString *> *buildSessionHttpHeaders(lua_
         headers[@"User-Agent"] = @"Seliware/1.0";
         headers[@"Seliware-Fingerprint"] = envPersistentHWID();
     } else {
-        headers[@"User-Agent"] = @"Aetheric/1.01";
+        headers[@"User-Agent"] = @"Aetheric/1.02";
         headers[@"Aetheric-Fingerprint"] = envPersistentHWID();
     }
     return headers;

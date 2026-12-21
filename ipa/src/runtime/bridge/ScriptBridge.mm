@@ -178,6 +178,38 @@ static const VersionOffsets *selectVersionOffsets() {
 
 static bool compileForRoblox(const char *src, size_t len, std::string &outBytecode, std::string &outError);
 
+static int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
+    const auto *off = gEnvAPI.offsets;
+    if (!L || !off || !gEnvAPI.luaD_pcall || !gEnvAPI.luaF_call || !gEnvAPI.gettop) {
+        return 2;
+    }
+    int topIdx = gEnvAPI.gettop(L);
+    if (topIdx < nargs + 1) {
+        return 2;
+    }
+    uint8_t *base = reinterpret_cast<uint8_t *>(L);
+    uint8_t *stack = *reinterpret_cast<uint8_t **>(base + off->luaStateStack);
+    uint8_t *top = *reinterpret_cast<uint8_t **>(base + off->luaStateTop);
+    uint8_t *func = top - static_cast<ptrdiff_t>(nargs + 1) * sizeof(BridgeTValue);
+    if (!stack || !top || func < stack) {
+        return 2;
+    }
+    ptrdiff_t oldFunc = func - stack;
+    ptrdiff_t ef = 0;
+    if (errfunc != 0 && gEnvAPI.toobject) {
+        uint8_t *efPtr = reinterpret_cast<uint8_t *>(gEnvAPI.toobject(L, errfunc));
+        if (efPtr) {
+            ef = efPtr - stack;
+        }
+    }
+    struct BridgeCallS {
+        void *func;
+        int nresults;
+    };
+    BridgeCallS c{func, nresults};
+    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaF_call, &c, oldFunc, ef);
+}
+
 static int importStepGetGlobalC(lua_State *L) {
     if (!gEnvAPI.getfield || !gEnvAPI.tolstring || !gEnvAPI.gettop || gEnvAPI.gettop(L) < 1) {
         return 0;
@@ -966,11 +998,11 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     gEnvAPI.clonefunction = reinterpret_cast<decltype(gEnvAPI.clonefunction)>(at(off->luaCloneFunction));
     gEnvAPI.namecallatom = reinterpret_cast<decltype(gEnvAPI.namecallatom)>(at(off->luaNamecallAtom));
     gEnvAPI.call = reinterpret_cast<decltype(gEnvAPI.call)>(at(off->luaCall));
-    gEnvAPI.pcall = reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall));
     gEnvAPI.luau_load = reinterpret_cast<decltype(gEnvAPI.luau_load)>(at(off->luauLoad));
     gEnvAPI.luaD_call = reinterpret_cast<decltype(gEnvAPI.luaD_call)>(at(off->luaDCallYield));
     gEnvAPI.luaD_pcall = reinterpret_cast<decltype(gEnvAPI.luaD_pcall)>(at(off->luaDPcall));
     gEnvAPI.luaF_call = reinterpret_cast<decltype(gEnvAPI.luaF_call)>(at(off->luaFCall));
+    gEnvAPI.pcall = (off->luaDPcall && off->luaFCall) ? bridgeSafePCall : reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall));
     gEnvAPI.visitgco = reinterpret_cast<decltype(gEnvAPI.visitgco)>(at(off->luaMVisitGco));
     gEnvAPI.newLclosure = reinterpret_cast<decltype(gEnvAPI.newLclosure)>(at(off->luaFNewLclosure));
     gEnvAPI.newCclosure = reinterpret_cast<decltype(gEnvAPI.newCclosure)>(at(off->luaFNewCclosure));

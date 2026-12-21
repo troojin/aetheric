@@ -1165,7 +1165,7 @@ static int l_setthreadidentity(lua_State *L) {
 
 static int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "1.01");
+    gEnvLua.pushstring(L, "1.02");
     return 2;
 }
 
@@ -2207,14 +2207,29 @@ static int l_bit_tohex(lua_State *L) {
     return 1;
 }
 
-void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
-    if (!L || !api) {
-        return;
+static int envRunProtected(lua_State *L, void (*fn)(lua_State *, void *), void *ud) {
+    const auto *off = gEnvLua.offsets;
+    if (!L || !off || !gEnvLua.luaD_pcall || !gEnvLua.gettop || !gEnvLua.settop) {
+        fn(L, ud);
+        return 0;
     }
-    gEnvLua = *api;
-    gEnvLua.base_state = L;
-    gEnvRegistered = true;
+    int savedTop = gEnvLua.gettop(L);
+    uint8_t *base = reinterpret_cast<uint8_t *>(L);
+    uint8_t *stack = *reinterpret_cast<uint8_t **>(base + off->luaStateStack);
+    uint8_t *top = *reinterpret_cast<uint8_t **>(base + off->luaStateTop);
+    if (!stack || !top || top < stack) {
+        return 2;
+    }
+    ptrdiff_t oldTop = top - stack;
+    int status = gEnvLua.luaD_pcall(L, fn, ud, oldTop, 0);
+    if (status != 0) {
+        gEnvLua.settop(L, savedTop);
+    }
+    return status;
+}
 
+static void registerEnvAPIProtected(lua_State *L, void *ud) {
+    (void)ud;
     int savedTop = gEnvLua.gettop(L);
 
     if (gRenvRef != 0) {
@@ -2366,11 +2381,18 @@ void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
     envInstallEngineHooks();
 }
 
-void AethericAttachThreadEnv(lua_State *L) {
-    if (!L || !envHasApi() || gGenvRef == 0) {
+void AethericRegisterEnvAPI(lua_State *L, const AethericLuaAPI *api) {
+    if (!L || !api) {
         return;
     }
-    envMarkExecutorThread(L);
+    gEnvLua = *api;
+    gEnvLua.base_state = L;
+    gEnvRegistered = true;
+    envRunProtected(L, registerEnvAPIProtected, nullptr);
+}
+
+static void attachThreadEnvProtected(lua_State *L, void *ud) {
+    (void)ud;
     envEnsureLazyLuaHooks(L);
     int savedTop = gEnvLua.gettop(L);
     gEnvLua.createtable(L, 0, 16);
@@ -2383,11 +2405,24 @@ void AethericAttachThreadEnv(lua_State *L) {
     gEnvLua.settop(L, savedTop);
 }
 
+void AethericAttachThreadEnv(lua_State *L) {
+    if (!L || !envHasApi() || gGenvRef == 0) {
+        return;
+    }
+    envMarkExecutorThread(L);
+    envRunProtected(L, attachThreadEnvProtected, nullptr);
+}
+
+static void pumpEnvFrameProtected(lua_State *L, void *ud) {
+    (void)ud;
+    envPumpNetworkingAndDrawingFrame(L);
+}
+
 void AethericPumpEnvFrame(lua_State *L) {
     if (!L || !envHasApi()) {
         return;
     }
-    envPumpNetworkingAndDrawingFrame(L);
+    envRunProtected(L, pumpEnvFrameProtected, nullptr);
 }
 
 void AethericPushGenv(lua_State *L) {

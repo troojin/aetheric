@@ -39,7 +39,7 @@ target_include_directories(luau_compiler PUBLIC
     ${LUAU_ROOT}/Compiler/include
 )
 
-target_compile_options(luau_compiler PRIVATE -O2 -fvisibility=hidden)
+target_compile_options(luau_compiler PRIVATE -O2 -fvisibility=hidden -mbranch-protection=standard)
 
 add_library(aetheric SHARED
     src/Main.cpp
@@ -63,6 +63,7 @@ target_include_directories(aetheric PRIVATE
 target_compile_options(aetheric PRIVATE
     -O2
     -fvisibility=hidden
+    -mbranch-protection=standard
 )
 
 find_library(log-lib log)

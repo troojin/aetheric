@@ -617,6 +617,7 @@ bool installOnActivity(JNIEnv *env, jobject act) {
                 installed = true;
                 vis = gOverlayVisible;
             }
+            AethericCrashReporter::setBreadcrumb("app:bridge_installed");
             jmethodID visMid = env->GetStaticMethodID(cls, "setOverlayVisible", "(Landroid/app/Activity;Z)V");
             clearException(env, "GetStaticMethodID(setOverlayVisible)");
             if (visMid) {
@@ -710,43 +711,11 @@ void *activityWatcherThread(void *arg) {
 }
 
 void showNativeToast(JNIEnv *env, jobject ctx, const char *msg) {
-    if (!env || !ctx || !msg) return;
-    jclass looperCls = env->FindClass("android/os/Looper");
-    if (!looperCls) {
-        clearException(env, "FindClass(Looper)");
-        return;
+    (void)env;
+    (void)ctx;
+    if (msg) {
+        AETH_LOGW("Toast skipped on worker: %s", msg);
     }
-    jmethodID myLooperMid = env->GetStaticMethodID(looperCls, "myLooper", "()Landroid/os/Looper;");
-    jobject looper = myLooperMid ? env->CallStaticObjectMethod(looperCls, myLooperMid) : nullptr;
-    clearException(env, "myLooper");
-    if (!looper) {
-        jmethodID prepMid = env->GetStaticMethodID(looperCls, "prepare", "()V");
-        if (prepMid) env->CallStaticVoidMethod(looperCls, prepMid);
-        clearException(env, "Looper.prepare");
-    } else {
-        env->DeleteLocalRef(looper);
-    }
-    env->DeleteLocalRef(looperCls);
-
-    jclass toastCls = env->FindClass("android/widget/Toast");
-    if (!toastCls) {
-        clearException(env, "FindClass(Toast)");
-        return;
-    }
-    jmethodID makeMid = env->GetStaticMethodID(toastCls, "makeText", "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;");
-    if (makeMid) {
-        jstring jmsg = env->NewStringUTF(msg);
-        jobject t = env->CallStaticObjectMethod(toastCls, makeMid, ctx, jmsg, 1);
-        clearException(env, "Toast.makeText");
-        if (jmsg) env->DeleteLocalRef(jmsg);
-        if (t) {
-            jmethodID showMid = env->GetMethodID(toastCls, "show", "()V");
-            if (showMid) env->CallVoidMethod(t, showMid);
-            clearException(env, "Toast.show");
-            env->DeleteLocalRef(t);
-        }
-    }
-    env->DeleteLocalRef(toastCls);
 }
 
 void ModMenuManager::installEarlyGuards() {
@@ -757,6 +726,10 @@ void ModMenuManager::installEarlyGuards() {
         return;
     }
     jobject app = getApplicationContext(env);
+    for (int i = 0; i < 20 && !app; i++) {
+        usleep(100000);
+        app = getApplicationContext(env);
+    }
     if (app) {
         ensureDebugLogFile(env, app);
         if (ensureBridgeLoaded(env, app)) {

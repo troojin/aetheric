@@ -276,6 +276,12 @@ static int forwardOrigYieldable(lua_State *L, int origRef) {
 }
 
 static int hook_onIndexLua(lua_State *L) {
+    if (!envIsExecutorThread(L)) {
+        if (sOrigIndexC) {
+            return sOrigIndexC(L);
+        }
+        return forwardOrigYieldable(L, sOrigIndexRef);
+    }
     if (gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) {
         const char *key = gEnvLua.tolstring(L, 2, nullptr);
         if (key && (strcmp(key, "HttpGet") == 0 || strcmp(key, "HttpGetAsync") == 0 ||
@@ -298,6 +304,14 @@ static int hook_onIndexLua(lua_State *L) {
 }
 
 static int hook_onNamecallLua(lua_State *L) {
+    if (!envIsExecutorThread(L)) {
+        if (sOrigNamecallC) {
+            return sOrigNamecallC(L);
+        }
+        if (sOrigNamecallRef != 0) {
+            return forwardOrigYieldable(L, sOrigNamecallRef);
+        }
+    }
     static bool sLoggedFirstNamecall = false;
     if (!sLoggedFirstNamecall) {
         sLoggedFirstNamecall = true;
@@ -341,6 +355,12 @@ static int hook_onNamecallLua(lua_State *L) {
 }
 
 static int hook_onNewIndexLua(lua_State *L) {
+    if (!envIsExecutorThread(L)) {
+        if (sOrigNewIndexC) {
+            return sOrigNewIndexC(L);
+        }
+        return forwardOrigYieldable(L, sOrigNewIndexRef);
+    }
     void **instSp = extractInstanceShared(L, 1);
     if (instSp && instSp[0] && gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) {
         const char *name = gEnvLua.tolstring(L, 2, nullptr);
@@ -457,6 +477,14 @@ static int hook_luaSignalOnce(lua_State *L) {
 }
 
 static int hook_onSignalNamecallLua(lua_State *L) {
+    if (!envIsExecutorThread(L)) {
+        if (sOrigSigNamecallC) {
+            return sOrigSigNamecallC(L);
+        }
+        if (sOrigSigNamecallRef != 0) {
+            return forwardOrigYieldable(L, sOrigSigNamecallRef);
+        }
+    }
     const auto *off = gEnvLua.offsets;
     uint8_t *ts = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
     if (ts) {
@@ -614,7 +642,7 @@ static int l_cache_replace(lua_State *L) {
 
 static int l_getcallbackvalue(lua_State *L) {
     void **instSp = extractInstanceShared(L, 1);
-    const char *prop = gEnvLua.tolstring(L, 2, nullptr);
+    const char *prop = (gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, 2, nullptr) : nullptr;
     if (!instSp || !instSp[0] || !prop) {
         gEnvLua.pushnil(L);
         return 1;
@@ -2735,6 +2763,9 @@ static void *sMsgTypeWarnPtr = nullptr;
 static void *sMsgTypeErrPtr = nullptr;
 
 static const char *robloxLogTagForType(lua_State *L, int typeIdx) {
+    if (gEnvLua.gettop(L) < typeIdx) {
+        return "Output";
+    }
     int t = gEnvLua.type(L, typeIdx);
     if (t == AETHERIC_LUA_TUSERDATA) {
         auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, typeIdx));
@@ -2867,45 +2898,66 @@ static bool isAntiAfkEnabled(void) {
 }
 
 static void pulseVirtualUser(lua_State *L) {
-    if (!L || !gEnvLua.getfield || !gEnvLua.pushstring || !gEnvLua.pushvalue || !gEnvLua.settop || !gEnvLua.type) {
+    if (!L || !gEnvLua.offsets || !gEnvLua.newthread || !gEnvLua.getfield || !gEnvLua.pushstring ||
+        !gEnvLua.pushvalue || !gEnvLua.settop || !gEnvLua.gettop || !gEnvLua.type) {
         return;
     }
+    const auto *off = gEnvLua.offsets;
     int savedTop = gEnvLua.gettop(L);
-    safeGetField(L, AETHERIC_LUA_GLOBALSINDEX, "game");
-    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TUSERDATA) {
+    lua_State *co = gEnvLua.newthread(L);
+    if (!co) {
         gEnvLua.settop(L, savedTop);
         return;
     }
-    int gameIdx = gEnvLua.gettop(L);
-    safeGetField(L, gameIdx, "GetService");
-    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TFUNCTION) {
+    if (gEnvLua.set_identity) {
+        gEnvLua.set_identity(co, 8);
+    }
+    if (gEnvLua.getthreaddata) {
+        uint8_t *extra = reinterpret_cast<uint8_t *>(gEnvLua.getthreaddata(co));
+        if (extra) {
+            *reinterpret_cast<uint64_t *>(extra + off->extraCapabilities) = AETHERIC_FULL_CAPS;
+            *reinterpret_cast<void **>(extra + off->extraScript) = nullptr;
+            *reinterpret_cast<void **>(extra + off->extraScript + 8) = nullptr;
+        }
+    }
+    safeGetField(co, AETHERIC_LUA_GLOBALSINDEX, "game");
+    if (gEnvLua.type(co, -1) != AETHERIC_LUA_TUSERDATA) {
+        gEnvLua.settop(co, 0);
         gEnvLua.settop(L, savedTop);
         return;
     }
-    gEnvLua.pushvalue(L, gameIdx);
-    gEnvLua.pushstring(L, "VirtualUser");
-    if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
-        int vuIdx = gEnvLua.gettop(L);
-        safeGetField(L, vuIdx, "CaptureController");
-        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
-            gEnvLua.pushvalue(L, vuIdx);
-            envSafePCall(L, 1, 0, 0);
+    int gameIdx = gEnvLua.gettop(co);
+    safeGetField(co, gameIdx, "GetService");
+    if (gEnvLua.type(co, -1) != AETHERIC_LUA_TFUNCTION) {
+        gEnvLua.settop(co, 0);
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    gEnvLua.pushvalue(co, gameIdx);
+    gEnvLua.pushstring(co, "VirtualUser");
+    if (envSafePCall(co, 2, 1, 0) == 0 && gEnvLua.type(co, -1) == AETHERIC_LUA_TUSERDATA) {
+        int vuIdx = gEnvLua.gettop(co);
+        safeGetField(co, vuIdx, "CaptureController");
+        if (gEnvLua.type(co, -1) == AETHERIC_LUA_TFUNCTION) {
+            gEnvLua.pushvalue(co, vuIdx);
+            envSafePCall(co, 1, 0, 0);
         }
 
-        safeGetField(L, AETHERIC_LUA_GLOBALSINDEX, "Vector2");
-        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
-            safeGetField(L, -1, "new");
-            if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION && envSafePCall(L, 0, 1, 0) == 0) {
-                int vecIdx = gEnvLua.gettop(L);
-                safeGetField(L, vuIdx, "ClickButton2");
-                if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
-                    gEnvLua.pushvalue(L, vuIdx);
-                    gEnvLua.pushvalue(L, vecIdx);
-                    envSafePCall(L, 2, 0, 0);
+        safeGetField(co, AETHERIC_LUA_GLOBALSINDEX, "Vector2");
+        if (gEnvLua.type(co, -1) == AETHERIC_LUA_TTABLE) {
+            safeGetField(co, -1, "new");
+            if (gEnvLua.type(co, -1) == AETHERIC_LUA_TFUNCTION && envSafePCall(co, 0, 1, 0) == 0) {
+                int vecIdx = gEnvLua.gettop(co);
+                safeGetField(co, vuIdx, "ClickButton2");
+                if (gEnvLua.type(co, -1) == AETHERIC_LUA_TFUNCTION) {
+                    gEnvLua.pushvalue(co, vuIdx);
+                    gEnvLua.pushvalue(co, vecIdx);
+                    envSafePCall(co, 2, 0, 0);
                 }
             }
         }
     }
+    gEnvLua.settop(co, 0);
     gEnvLua.settop(L, savedTop);
 }
 

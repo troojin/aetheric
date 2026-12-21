@@ -386,6 +386,38 @@ void fallbackSetProtoCaps(lua_State *L, int idx, const uint64_t *capsPtr) {
     *reinterpret_cast<const uint64_t **>(p + gAPI.off->protoCaps) = ptr;
 }
 
+int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
+    const auto *off = gEnvAPI.offsets;
+    if (!L || !off || !gEnvAPI.luaD_pcall || !gEnvAPI.luaF_call || !gAPI.luaGetTop) {
+        return 2;
+    }
+    int topIdx = gAPI.luaGetTop(L);
+    if (topIdx < nargs + 1) {
+        return 2;
+    }
+    uint8_t *base = reinterpret_cast<uint8_t *>(L);
+    uint8_t *stack = *reinterpret_cast<uint8_t **>(base + off->luaStateStack);
+    uint8_t *top = *reinterpret_cast<uint8_t **>(base + off->luaStateTop);
+    uint8_t *func = top - static_cast<ptrdiff_t>(nargs + 1) * sizeof(RawTValue);
+    if (!stack || !top || func < stack) {
+        return 2;
+    }
+    ptrdiff_t oldFunc = func - stack;
+    ptrdiff_t ef = 0;
+    if (errfunc != 0 && gEnvAPI.toobject) {
+        uint8_t *efPtr = reinterpret_cast<uint8_t *>(gEnvAPI.toobject(L, errfunc));
+        if (efPtr) {
+            ef = efPtr - stack;
+        }
+    }
+    struct BridgeCallS {
+        void *func;
+        int nresults;
+    };
+    BridgeCallS c{func, nresults};
+    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaF_call, &c, oldFunc, ef);
+}
+
 int fallbackPCall(lua_State *L, int nargs, int nresults, int errfunc) {
     if (!gAPI.luaDCall || !gAPI.luaGetTop) return 2;
     (void)errfunc;
@@ -1253,11 +1285,11 @@ void populateEnvAPI(uintptr_t base, const VersionOffsets *off) {
     gEnvAPI.setmetatable = reinterpret_cast<decltype(gEnvAPI.setmetatable)>(at(off->luaSetMetatable));
     gEnvAPI.setfenv = reinterpret_cast<decltype(gEnvAPI.setfenv)>(at(off->luaSetFenv));
     gEnvAPI.call = reinterpret_cast<decltype(gEnvAPI.call)>(at(off->luaCall));
-    gEnvAPI.pcall = off->luaPCall ? reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall)) : fallbackPCall;
     gEnvAPI.luau_load = gAPI.luauLoad;
     gEnvAPI.luaD_call = gAPI.luaDCall;
     gEnvAPI.luaD_pcall = gAPI.luaDPcall;
     gEnvAPI.luaF_call = reinterpret_cast<decltype(gEnvAPI.luaF_call)>(at(off->luaFCall));
+    gEnvAPI.pcall = (gEnvAPI.luaD_pcall && gEnvAPI.luaF_call) ? bridgeSafePCall : (off->luaPCall ? reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall)) : fallbackPCall);
     gEnvAPI.visitgco = reinterpret_cast<decltype(gEnvAPI.visitgco)>(at(off->luaMVisitGco));
     gEnvAPI.newLstr = gAPI.luaSNewLstr;
     gEnvAPI.newLclosure = gAPI.luaFNewLclosure;
@@ -1528,6 +1560,7 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
     if (!item.preview.empty()) {
         AethericCrashReporter::setLastExec(item.preview);
     }
+
     int savedTop = gAPI.luaGetTop(baseState);
     lua_State *co = gAPI.luaNewThread ? gAPI.luaNewThread(baseState) : baseState;
     if (!co) {
@@ -1535,9 +1568,11 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
         ModMenuManager::appendLog("Error: Could not create script thread");
         return;
     }
-
     if (co != baseState && gAPI.luaGetThreadData && gAPI.off) {
-        gThreadIdentities[co] = 8;
+        {
+            std::lock_guard<std::mutex> lock(gBridgeLock);
+            gThreadIdentities[co] = 8;
+        }
         void *coExtra = gAPI.luaGetThreadData(co);
         if (isPlausiblePtr(reinterpret_cast<uintptr_t>(coExtra))) {
             *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraCapabilities) = kFullCapabilities;
