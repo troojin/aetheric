@@ -1,3 +1,5 @@
-2026/12/16-19:37:18.154 18ac Reusing MANIFEST C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\bin\Release\net10.0-windows\Aetheric.exe.WebView2\EBWebView\Default\shared_proto_db/MANIFEST-000001
-2026/12/16-19:37:18.155 18ac Recovering log #3
-2026/12/16-19:37:18.155 18ac Reusing old log C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\bin\Release\net10.0-windows\Aetheric.exe.WebView2\EBWebView\Default\shared_proto_db/000003.log 
+2026/12/23-03:02:53.511 2438 Recovering log #4
+2026/12/23-03:02:53.511 2438 Level-0 table #6: started
+2026/12/23-03:02:53.511 2438 Level-0 table #6: 0 bytes OK
+2026/12/23-03:02:53.566 2438 Delete type=0 #4
+2026/12/23-03:02:53.566 2438 Delete type=3 #2

@@ -236,6 +236,178 @@ def cmd_extract(a):
     print("wrote", a.out)
 
 
+FUZ_LEN = 40
+
+
+def exec_words(d, segs):
+    import numpy as np
+    parts = []
+    for va, off, fsz, x in segs:
+        if x and fsz >= 4096:
+            n = fsz // 4
+            parts.append((va, np.frombuffer(d, dtype="<u4", count=n, offset=off)))
+    return parts
+
+
+def candidates(parts):
+    import numpy as np
+    out = []
+    for va, w in parts:
+        term = (w == 0xD65F03C0) | ((w >> 26) == 5) | ((w & 0xFFFFFC1F) == 0xD61F0000)
+        idx = np.nonzero(term[:-FUZ_LEN - 1])[0] + 1
+        out.append((va, w, idx))
+    return out
+
+
+def fuzzy_map(old, rvas, new):
+    import numpy as np
+    od, osegs = load_image(old)
+    nd, nsegs = load_image(new)
+    cands = candidates(exec_words(nd, nsegs))
+    wins = []
+    for va, w, idx in cands:
+        keys = (w >> 21).astype(np.uint16)
+        view = np.lib.stride_tricks.sliding_window_view(keys, FUZ_LEN)
+        wins.append((va + idx * 4, view[idx]))
+    addrs = np.concatenate([a for a, v in wins])
+    mat = np.concatenate([v for a, v in wins])
+    res = {}
+    for name, rva in rvas.items():
+        o = rva_to_off(osegs, rva)
+        t = (np.frombuffer(od, dtype="<u4", count=FUZ_LEN, offset=o) >> 21).astype(np.uint16)
+        sc = (mat == t).sum(axis=1)
+        order = np.argsort(-sc)[:2]
+        best, second = int(sc[order[0]]), int(sc[order[1]])
+        res[name] = (int(addrs[order[0]]), best, best - second)
+    return res
+
+
+def cmd_fuzzy(a):
+    header = open(a.header, encoding="utf8").read()
+    od, osegs = load_image(a.old)
+    rvas = {}
+    for name, v in parse_table(header, a.table):
+        if re.fullmatch(r"0x[0-9A-Fa-f]+", v):
+            r = int(v, 16)
+            o = rva_to_off(osegs, r)
+            if r >= 0x10000 and o is not None and is_exec(osegs, r) and not r & 3:
+                rvas[name] = r
+    fw = fuzzy_map(a.old, rvas, a.new)
+    back = {}
+    if a.verify:
+        bk = fuzzy_map(a.new, {n: v[0] for n, v in fw.items()}, a.old)
+        back = {n: bk[n][0] == rvas[n] for n in fw}
+    found, weak = {}, {}
+    for n, (addr, sc, margin) in fw.items():
+        good = sc >= a.min_score and margin >= a.min_margin and (not a.verify or back.get(n))
+        (found if good else weak)[n] = {"rva": hex(addr), "score": sc, "margin": margin, "roundtrip": back.get(n)}
+    print("accepted %d  weak %d  of %d (len %d, min score %d, margin %d%s)" % (len(found), len(weak), len(fw), FUZ_LEN, a.min_score, a.min_margin, ", roundtrip" if a.verify else ""))
+    if weak:
+        print("weak:", ", ".join("%s(%d/%d)" % (n, v["score"], v["margin"]) for n, v in sorted(weak.items())))
+    json.dump({"found": {n: v["rva"] for n, v in found.items()}, "weak": weak, "detail": found}, open(a.out, "w"), indent=1)
+
+
+def prep(binary):
+    import numpy as np
+    d, segs = load_image(binary)
+    cands = candidates(exec_words(d, segs))
+    addrs, wins = [], []
+    for va, w, idx in cands:
+        keys = (w >> 21).astype(np.uint16)
+        view = np.lib.stride_tricks.sliding_window_view(keys, FUZ_LEN)
+        addrs.append(va + idx * 4)
+        wins.append(view[idx])
+    addrs = np.concatenate(addrs)
+    mat = np.concatenate(wins)
+    order = np.argsort(addrs)
+    return d, segs, addrs[order], mat[order]
+
+
+def target_keys(d, segs, rva):
+    import numpy as np
+    o = rva_to_off(segs, rva)
+    return (np.frombuffer(d, dtype="<u4", count=FUZ_LEN, offset=o) >> 21).astype(np.uint16)
+
+
+def anchored_map(old, rvas, new, anchor_score=36, anchor_margin=6, win_score=26, win_margin=3):
+    import numpy as np
+    od, osegs, oaddr, omat = prep(old)
+    nd, nsegs, naddr, nmat = prep(new)
+    tk = {n: target_keys(od, osegs, r) for n, r in rvas.items()}
+    assigned = {}
+    for n in rvas:
+        sc = (nmat == tk[n]).sum(axis=1)
+        o2 = np.argsort(-sc)[:2]
+        b, s2 = int(sc[o2[0]]), int(sc[o2[1]])
+        if b >= anchor_score and b - s2 >= anchor_margin:
+            assigned[n] = (int(naddr[o2[0]]), b, b - s2, "anchor")
+    names = sorted(rvas, key=lambda n: rvas[n])
+    changed = True
+    while changed:
+        changed = False
+        best = None
+        for i, n in enumerate(names):
+            if n in assigned:
+                continue
+            lo = 0
+            for j in range(i - 1, -1, -1):
+                if names[j] in assigned:
+                    lo = assigned[names[j]][0] + 4
+                    break
+            hi = 1 << 62
+            for j in range(i + 1, len(names)):
+                if names[j] in assigned:
+                    hi = assigned[names[j]][0]
+                    break
+            if hi <= lo:
+                continue
+            a = np.searchsorted(naddr, lo)
+            b = np.searchsorted(naddr, hi)
+            if b - a < 2:
+                if b - a == 1:
+                    best = max(best, (win_score + 99, i, int(naddr[a]), win_score + 99, 99), key=lambda t: t[0]) if best is None else best
+                continue
+            sc = (nmat[a:b] == tk[n]).sum(axis=1)
+            o2 = np.argsort(-sc)[:2]
+            sb, s2 = int(sc[o2[0]]), int(sc[o2[1]])
+            if sb >= win_score and sb - s2 >= win_margin:
+                cand = (sb + (sb - s2), i, int(naddr[a + o2[0]]), sb, sb - s2)
+                if best is None or cand[0] > best[0]:
+                    best = cand
+        if best:
+            _, i, addr, sb, mg = best
+            assigned[names[i]] = (addr, sb, mg, "window")
+            changed = True
+    return assigned
+
+
+def cmd_anchored(a):
+    header = open(a.header, encoding="utf8").read()
+    od, osegs = load_image(a.old)
+    rvas = {}
+    for name, v in parse_table(header, a.table):
+        if re.fullmatch(r"0x[0-9A-Fa-f]+", v):
+            r = int(v, 16)
+            if r >= 0x10000 and rva_to_off(osegs, r) is not None and is_exec(osegs, r) and not r & 3:
+                rvas[name] = r
+    fw = anchored_map(a.old, rvas, a.new)
+    ok = {n: v for n, v in fw.items()}
+    back_ok = {}
+    if a.verify:
+        rev = anchored_map(a.new, {n: v[0] for n, v in ok.items()}, a.old)
+        for n in ok:
+            back_ok[n] = n in rev and rev[n][0] == rvas[n]
+    order = sorted(ok, key=lambda n: rvas[n])
+    new_order = [ok[n][0] for n in order]
+    inv = sum(1 for x, y in zip(new_order, new_order[1:]) if y < x)
+    trusted = {n: v for n, v in ok.items() if not a.verify or back_ok.get(n)}
+    print("mapped %d of %d  anchors %d  windows %d  order inversions %d" % (len(ok), len(rvas), sum(1 for v in ok.values() if v[3] == "anchor"), sum(1 for v in ok.values() if v[3] == "window"), inv))
+    if a.verify:
+        print("roundtrip ok %d of %d" % (sum(back_ok.values()), len(ok)))
+    print("unmapped:", ", ".join(sorted(set(rvas) - set(ok))))
+    json.dump({"found": {n: hex(v[0]) for n, v in trusted.items()}, "detail": {n: {"rva": hex(v[0]), "score": v[1], "margin": v[2], "kind": v[3], "roundtrip": back_ok.get(n)} for n, v in ok.items()}}, open(a.out, "w"), indent=1)
+
+
 p = argparse.ArgumentParser()
 sp = p.add_subparsers(dest="c", required=True)
 g = sp.add_parser("gen")
@@ -256,6 +428,24 @@ pt.add_argument("new")
 pt.add_argument("result")
 pt.add_argument("--version")
 pt.set_defaults(f=cmd_patch)
+fz = sp.add_parser("fuzzy")
+fz.add_argument("old")
+fz.add_argument("header")
+fz.add_argument("table")
+fz.add_argument("new")
+fz.add_argument("out")
+fz.add_argument("--min-score", type=int, default=30)
+fz.add_argument("--min-margin", type=int, default=4)
+fz.add_argument("--verify", action="store_true")
+fz.set_defaults(f=cmd_fuzzy)
+an = sp.add_parser("anchored")
+an.add_argument("old")
+an.add_argument("header")
+an.add_argument("table")
+an.add_argument("new")
+an.add_argument("out")
+an.add_argument("--verify", action="store_true")
+an.set_defaults(f=cmd_anchored)
 e = sp.add_parser("extract")
 e.add_argument("container")
 e.add_argument("member")

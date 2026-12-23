@@ -1371,11 +1371,12 @@ static bool extractScriptBytecode(lua_State *L, void *inst, std::string &outBc) 
         gRobloxLock.unlock();
 
         const void *detailPtr = *reinterpret_cast<const void *const *>(ps);
-        if (detailPtr && off->protectedStringGet && off->luaSerializerDecompress) {
-            auto getPs = reinterpret_cast<FnProtectedStringGet>(envAtRva(off->protectedStringGet));
+        if (detailPtr && off->luaSerializerDecompress) {
+            auto getPs = off->protectedStringGet ? reinterpret_cast<FnProtectedStringGet>(envAtRva(off->protectedStringGet)) : nullptr;
             auto decomp = reinterpret_cast<FnLuaSerializerDecompress>(envAtRva(off->luaSerializerDecompress));
-            if (getPs && decomp) {
-                const std::string *raw = getPs(ps);
+            const uint8_t *det = reinterpret_cast<const uint8_t *>(detailPtr);
+            if (decomp && (getPs || *reinterpret_cast<const uint32_t *>(det + 0x10) == 0)) {
+                const std::string *raw = getPs ? getPs(ps) : reinterpret_cast<const std::string *>(det + 0x18);
                 if (raw && !raw->empty()) {
                     std::optional<std::string> decompOpt = decomp(raw->data(), raw->size());
                     if (decompOpt && !decompOpt->empty()) {

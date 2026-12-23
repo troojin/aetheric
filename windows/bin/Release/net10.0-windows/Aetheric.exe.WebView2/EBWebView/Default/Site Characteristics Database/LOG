@@ -1,3 +1,5 @@
-2026/12/16-19:38:19.636 d30 Reusing MANIFEST C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\bin\Release\net10.0-windows\Aetheric.exe.WebView2\EBWebView\Default\Site Characteristics Database/MANIFEST-000001
-2026/12/16-19:38:19.637 d30 Recovering log #3
-2026/12/16-19:38:19.637 d30 Reusing old log C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\bin\Release\net10.0-windows\Aetheric.exe.WebView2\EBWebView\Default\Site Characteristics Database/000003.log 
+2026/12/23-11:56:24.862 422c Recovering log #7
+2026/12/23-11:56:24.894 422c Level-0 table #9: started
+2026/12/23-11:56:25.202 422c Level-0 table #9: 162 bytes OK
+2026/12/23-11:56:25.640 422c Delete type=0 #7
+2026/12/23-11:56:25.640 422c Delete type=3 #5

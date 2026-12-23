@@ -1,16 +1,7 @@
 "use client";
 
 import type { MouseEvent } from "react";
-
-declare global {
-  interface Window {
-    chrome?: {
-      webview?: {
-        postMessage: (message: unknown) => void;
-      };
-    };
-  }
-}
+import "@/components/app/store";
 
 function postHostMessage(type: string) {
   try {

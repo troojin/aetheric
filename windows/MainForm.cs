@@ -38,8 +38,8 @@ public sealed class MainForm : Form
         Text = "Aetheric";
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.None;
-        ClientSize = new Size(980, 520);
-        MinimumSize = new Size(980, 520);
+        ClientSize = new Size(980, 780);
+        MinimumSize = new Size(980, 780);
         BackColor = Color.FromArgb(4, 4, 4);
 
         _webView = new WebView2
@@ -83,7 +83,10 @@ public sealed class MainForm : Form
         ApplyRoundedCorners();
         try
         {
-            await _webView.EnsureCoreWebView2Async();
+            string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aetheric", "WebView2");
+            Directory.CreateDirectory(data);
+            CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, data);
+            await _webView.EnsureCoreWebView2Async(env);
             _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
 
@@ -144,6 +147,37 @@ public sealed class MainForm : Form
             {
                 Close();
             }
+            else if (type == "openUrl")
+            {
+                string? url = doc.RootElement.TryGetProperty("url", out JsonElement uEl) ? uEl.GetString() : null;
+                if (Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                }
+            }
+            else if (type == "window:topmost")
+            {
+                TopMost = doc.RootElement.TryGetProperty("value", out JsonElement vEl) && vEl.ValueKind == JsonValueKind.True;
+            }
+            else if (type == "clients")
+            {
+                var list = new System.Collections.Generic.List<object>();
+                foreach (var pr in System.Diagnostics.Process.GetProcessesByName("RobloxPlayerBeta"))
+                {
+                    try
+                    {
+                        list.Add(new { pid = pr.Id, title = pr.MainWindowTitle, started = pr.StartTime.ToString("o"), mem = pr.WorkingSet64 / 1048576 });
+                    }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        pr.Dispose();
+                    }
+                }
+                _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { clients = list }));
+            }
             else if (type == "ready")
             {
                 string reply = JsonSerializer.Serialize(new { status = "Connected to C# WebView2 host" });
@@ -168,13 +202,14 @@ public sealed class MainForm : Form
 
     private static string? ResolveWebOutDirectory()
     {
-        string baseOut = Path.Combine(AppContext.BaseDirectory, "web", "out");
+        string here = Path.GetDirectoryName(typeof(MainForm).Assembly.Location) ?? AppContext.BaseDirectory;
+        string baseOut = Path.Combine(here, "web", "out");
         if (Directory.Exists(baseOut))
         {
             return baseOut;
         }
 
-        string devOut = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "web", "out"));
+        string devOut = Path.GetFullPath(Path.Combine(here, "..", "..", "..", "web", "out"));
         if (Directory.Exists(devOut))
         {
             return devOut;

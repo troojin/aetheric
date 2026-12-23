@@ -29,6 +29,13 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
         info["CFBundleName"] = "Aetheric"
         info["CFBundleIdentifier"] = new_bundle_id
 
+        url_types = info.get("CFBundleURLTypes")
+        if not isinstance(url_types, list):
+            url_types = []
+        if not any("aetheric" in t.get("CFBundleURLSchemes", []) for t in url_types):
+            url_types.append({"CFBundleURLName": new_bundle_id, "CFBundleURLSchemes": ["aetheric"]})
+        info["CFBundleURLTypes"] = url_types
+
         bg_modes = info.get("UIBackgroundModes")
         if not isinstance(bg_modes, list):
             bg_modes = []

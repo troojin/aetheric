@@ -260,10 +260,11 @@ public class AethericBridge {
             return null;
         }
 
+        boolean busy;
+
         void setOpen(final boolean o) {
             act.runOnUiThread(new Runnable() {
                 public void run() {
-                    if (o == open) return;
                     open = o;
                     if (!o) {
                         final ImageView b = bg;
@@ -275,14 +276,31 @@ public class AethericBridge {
                         });
                         return;
                     }
-                    if (Build.VERSION.SDK_INT < 26) return;
+                    if (bg != null || busy || Build.VERSION.SDK_INT < 26) return;
                     SurfaceView sv = findSv(act.getWindow().getDecorView());
-                    if (sv == null) return;
+                    if (sv == null) {
+                        postDelayed(new Runnable() {
+                            public void run() {
+                                if (open && bg == null) setOpen(true);
+                            }
+                        }, 400);
+                        return;
+                    }
+                    busy = true;
                     final Bitmap bm = Bitmap.createBitmap(Math.max(1, sv.getWidth() / 8), Math.max(1, sv.getHeight() / 8), Bitmap.Config.ARGB_8888);
                     try {
                         PixelCopy.request(sv, bm, new PixelCopy.OnPixelCopyFinishedListener() {
                             public void onPixelCopyFinished(int r) {
-                                if (r != PixelCopy.SUCCESS || !open || bg != null) return;
+                                busy = false;
+                                if (r != PixelCopy.SUCCESS) {
+                                    postDelayed(new Runnable() {
+                                        public void run() {
+                                            if (open && bg == null) setOpen(true);
+                                        }
+                                    }, 400);
+                                    return;
+                                }
+                                if (!open || bg != null) return;
                                 ImageView iv = new ImageView(act);
                                 iv.setScaleType(ImageView.ScaleType.FIT_XY);
                                 iv.setImageBitmap(bm);
@@ -295,6 +313,7 @@ public class AethericBridge {
                             }
                         }, new Handler(Looper.getMainLooper()));
                     } catch (Throwable t) {
+                        busy = false;
                     }
                 }
             });

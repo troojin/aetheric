@@ -298,9 +298,11 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 @property (nonatomic, strong) UIView *loaderBarFill;
 @property (nonatomic, strong) UIView *loginCard;
 @property (nonatomic, strong) UIButton *discordLoginBtn;
-@property (nonatomic, strong) UITextField *loginCodeField;
-@property (nonatomic, strong) UIButton *loginVerifyBtn;
+@property (nonatomic, strong) UILabel *acctLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *loginSpinner;
+@property (nonatomic, strong) NSTimer *loginPollTimer;
+@property (nonatomic, copy) NSString *loginTicket;
+@property (nonatomic, assign) BOOL loginBusy;
 
 @property (nonatomic, strong) UIView *appContainer;
 @property (nonatomic, strong) UIView *mainArea;
@@ -1319,7 +1321,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 
     [stack addArrangedSubview:[self makeSectionHeader:@"ACCOUNT"]];
     [self addActionRowTo:stack icon:@"trash" title:@"Clear data" sub:@"Reset saved scripts and local settings" buttonTitle:@"Clear" action:@selector(clearDataTapped)];
-    [self addActionRowTo:stack icon:@"rectangle.portrait.and.arrow.right" title:@"Log out" sub:@"Sign out of your Discord account" buttonTitle:@"Log out" action:@selector(logoutTapped)];
+    self.acctLabel = [self addActionRowTo:stack icon:@"person.crop.circle" title:@"" sub:@"Your Discord account" buttonTitle:@"Log out" action:@selector(logoutTapped)];
+    [self refreshAccountLabel];
 
     return page;
 }
@@ -1457,7 +1460,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     return sw;
 }
 
-- (void)addActionRowTo:(UIStackView *)stack icon:(NSString *)iconName title:(NSString *)title sub:(NSString *)sub buttonTitle:(NSString *)btnTitle action:(SEL)action {
+- (UILabel *)addActionRowTo:(UIStackView *)stack icon:(NSString *)iconName title:(NSString *)title sub:(NSString *)sub buttonTitle:(NSString *)btnTitle action:(SEL)action {
     UIView *row = [[UIView alloc] init];
     UIView *sep = [[UIView alloc] init];
     sep.backgroundColor = ovrBorderColor();
@@ -1515,6 +1518,13 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         [btn.heightAnchor constraintEqualToConstant:32]
     ]];
     [stack addArrangedSubview:row];
+    return t;
+}
+
+- (void)refreshAccountLabel {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *n = [ud stringForKey:@"aetheric-auth-username"];
+    self.acctLabel.text = n.length > 0 ? [NSString stringWithFormat:@"Signed in as %@", n] : @"Not signed in";
 }
 
 - (void)setupModals {
@@ -2140,7 +2150,14 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         [track.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-26]
     ]];
 
-    UIView *login = [self makeCardWithRadius:24 bg:[UIColor colorWithRed:0.035 green:0.035 blue:0.035 alpha:0.92]];
+    UIView *login = [self makeCardWithRadius:24 bg:[UIColor colorWithRed:0.04 green:0.04 blue:0.04 alpha:0.55]];
+    login.layer.borderWidth = 1.0;
+    login.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    glass.frame = login.bounds;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    glass.userInteractionEnabled = NO;
+    [login insertSubview:glass atIndex:0];
     ovrAddStarfieldBackground(login, 0.25);
     login.hidden = YES;
     [loader addSubview:login];
@@ -2159,19 +2176,19 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [login addSubview:loginTitle];
 
     UILabel *loginSub = [[UILabel alloc] init];
-    loginSub.text = @"Copy link, sign in, then paste code";
+    loginSub.text = @"Sign in with Discord to continue";
     loginSub.textColor = ovrGrayColor();
     loginSub.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
     loginSub.translatesAutoresizingMaskIntoConstraints = NO;
     [login addSubview:loginSub];
 
     UIButton *discordBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    discordBtn.backgroundColor = [UIColor colorWithRed:0.345 green:0.396 blue:0.949 alpha:1.0];
+    discordBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
     discordBtn.layer.cornerRadius = 12;
     discordBtn.layer.borderWidth = 1.0;
-    discordBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    discordBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.3].CGColor;
     [discordBtn setTitle:@"Continue with Discord" forState:UIControlStateNormal];
-    [discordBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [discordBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
     discordBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     discordBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [discordBtn addTarget:self action:@selector(onContinueWithDiscord:) forControlEvents:UIControlEventTouchUpInside];
@@ -2179,60 +2196,11 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [login addSubview:discordBtn];
     self.discordLoginBtn = discordBtn;
 
-    UITextField *codeField = [[UITextField alloc] init];
-    codeField.backgroundColor = ovrTileBg();
-    codeField.textColor = ovrWhiteColor();
-    codeField.tintColor = [UIColor whiteColor];
-    codeField.keyboardAppearance = UIKeyboardAppearanceDark;
-    codeField.returnKeyType = UIReturnKeyDone;
-    codeField.textAlignment = NSTextAlignmentLeft;
-    codeField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-    codeField.autocorrectionType = UITextAutocorrectionTypeNo;
-    codeField.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
-    codeField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"Enter code" attributes:@{
-        NSForegroundColorAttributeName: ovrDimColor(),
-        NSFontAttributeName: [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular]
-    }];
-    codeField.layer.cornerRadius = 12;
-    codeField.layer.borderWidth = 1.0;
-    codeField.layer.borderColor = ovrBorderColor().CGColor;
-    codeField.delegate = self;
-    codeField.translatesAutoresizingMaskIntoConstraints = NO;
-    codeField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 40)];
-    codeField.leftViewMode = UITextFieldViewModeAlways;
-
-    UIView *pasteWrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 62, 40)];
-    UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    pasteBtn.frame = CGRectMake(4, 6, 52, 28);
-    pasteBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-    pasteBtn.layer.cornerRadius = 8;
-    [pasteBtn setTitle:@"Paste" forState:UIControlStateNormal];
-    [pasteBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    pasteBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    [pasteBtn addTarget:self action:@selector(onPasteLoginCode:) forControlEvents:UIControlEventTouchUpInside];
-    [pasteWrap addSubview:pasteBtn];
-    codeField.rightView = pasteWrap;
-    codeField.rightViewMode = UITextFieldViewModeAlways;
-    [login addSubview:codeField];
-    self.loginCodeField = codeField;
-
-    UIButton *verifyBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    verifyBtn.backgroundColor = [UIColor whiteColor];
-    verifyBtn.layer.cornerRadius = 12;
-    [verifyBtn setTitle:@"Submit Code" forState:UIControlStateNormal];
-    [verifyBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
-    verifyBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    verifyBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [verifyBtn addTarget:self action:@selector(onVerifyLoginCode:) forControlEvents:UIControlEventTouchUpInside];
-    [self attachPressAnimation:verifyBtn];
-    [login addSubview:verifyBtn];
-    self.loginVerifyBtn = verifyBtn;
-
     UIActivityIndicatorView *loginSpin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     loginSpin.color = [UIColor blackColor];
     loginSpin.hidesWhenStopped = YES;
     loginSpin.translatesAutoresizingMaskIntoConstraints = NO;
-    [verifyBtn addSubview:loginSpin];
+    [discordBtn addSubview:loginSpin];
     self.loginSpinner = loginSpin;
 
     [NSLayoutConstraint activateConstraints:@[
@@ -2244,17 +2212,9 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         [discordBtn.leadingAnchor constraintEqualToAnchor:login.leadingAnchor constant:20],
         [discordBtn.trailingAnchor constraintEqualToAnchor:login.trailingAnchor constant:-20],
         [discordBtn.heightAnchor constraintEqualToConstant:42],
-        [codeField.topAnchor constraintEqualToAnchor:discordBtn.bottomAnchor constant:10],
-        [codeField.leadingAnchor constraintEqualToAnchor:login.leadingAnchor constant:20],
-        [codeField.trailingAnchor constraintEqualToAnchor:login.trailingAnchor constant:-20],
-        [codeField.heightAnchor constraintEqualToConstant:40],
-        [verifyBtn.topAnchor constraintEqualToAnchor:codeField.bottomAnchor constant:10],
-        [verifyBtn.leadingAnchor constraintEqualToAnchor:login.leadingAnchor constant:20],
-        [verifyBtn.trailingAnchor constraintEqualToAnchor:login.trailingAnchor constant:-20],
-        [verifyBtn.heightAnchor constraintEqualToConstant:40],
-        [verifyBtn.bottomAnchor constraintEqualToAnchor:login.bottomAnchor constant:-20],
-        [loginSpin.centerXAnchor constraintEqualToAnchor:verifyBtn.centerXAnchor],
-        [loginSpin.centerYAnchor constraintEqualToAnchor:verifyBtn.centerYAnchor]
+        [discordBtn.bottomAnchor constraintEqualToAnchor:login.bottomAnchor constant:-20],
+        [loginSpin.centerXAnchor constraintEqualToAnchor:discordBtn.centerXAnchor],
+        [loginSpin.centerYAnchor constraintEqualToAnchor:discordBtn.centerYAnchor]
     ]];
     [loginTitle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     [loginSub setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
@@ -2265,6 +2225,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 }
 
 - (void)finishAuthAndRevealMenu {
+    [self refreshAccountLabel];
     [self cloudPull];
     [UIView animateWithDuration:0.35 animations:^{
         self.loaderView.alpha = 0;
@@ -2287,10 +2248,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     self.loginCard.transform = CGAffineTransformMakeScale(0.92, 0.92);
     self.discordLoginBtn.enabled = YES;
     self.discordLoginBtn.alpha = 1.0;
-    self.loginVerifyBtn.enabled = YES;
-    [self.loginVerifyBtn setTitle:@"Submit Code" forState:UIControlStateNormal];
-    self.loginCodeField.text = @"";
-    [self.loginSpinner stopAnimating];
+    [self stopLoginPollWithTitle:@"Continue with Discord"];
 
     [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.6 options:0 animations:^{
         self.loginCard.alpha = 1;
@@ -2298,43 +2256,53 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     } completion:nil];
 }
 
-- (void)onPasteLoginCode:(UIButton *)sender {
-    NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
-    NSString *trimmed = [[clip stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
-    if (trimmed.length == 0) {
-        [self showToast:@"Clipboard is empty"];
-        return;
-    }
-    self.loginCodeField.text = trimmed;
+- (void)stopLoginPollWithTitle:(NSString *)title {
+    [self.loginPollTimer invalidate];
+    self.loginPollTimer = nil;
+    self.loginTicket = nil;
+    self.loginBusy = NO;
+    self.discordLoginBtn.enabled = YES;
+    [self.discordLoginBtn setTitle:title forState:UIControlStateNormal];
+    [self.loginSpinner stopAnimating];
 }
 
 - (void)onContinueWithDiscord:(UIButton *)sender {
     NSString *deviceId = [[[UIDevice currentDevice] identifierForVendor] UUIDString] ?: @"unknown";
     NSString *encodedDevice = [deviceId stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"unknown";
-    NSString *link = [NSString stringWithFormat:@"https://api.aethericed.xyz/auth/discord?device_id=%@&mode=code", encodedDevice];
-    [UIPasteboard generalPasteboard].string = link;
-    [sender setTitle:@"Copied Link ✓" forState:UIControlStateNormal];
-    [self showToast:@"Login link copied — open in browser"];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [sender setTitle:@"Continue with Discord" forState:UIControlStateNormal];
-    });
+    NSMutableString *ticket = [NSMutableString string];
+    for (int i = 0; i < 24; i++) [ticket appendFormat:@"%X", arc4random_uniform(16)];
+    self.loginTicket = ticket;
+    NSString *link = [NSString stringWithFormat:@"https://api.aethericed.xyz/auth/discord?device_id=%@&mode=app&ticket=%@", encodedDevice, ticket];
+    NSURL *url = [NSURL URLWithString:link];
+    if (!url) return;
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+    sender.enabled = NO;
+    [sender setTitle:@"" forState:UIControlStateNormal];
+    [self.loginSpinner startAnimating];
+    [self.loginPollTimer invalidate];
+    NSDate *t0 = [NSDate date];
+    __weak ModMenuViewController *weakSelf = self;
+    self.loginPollTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
+        ModMenuViewController *s = weakSelf;
+        if (!s) { [t invalidate]; return; }
+        if ([[NSDate date] timeIntervalSinceDate:t0] > 300) {
+            [s stopLoginPollWithTitle:@"Continue with Discord"];
+            [s showToast:@"Timed out, try again"];
+            return;
+        }
+        [s tryLoginExchange];
+    }];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(tryLoginExchange) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
-- (void)onVerifyLoginCode:(UIButton *)sender {
-    NSString *raw = self.loginCodeField.text ?: @"";
-    NSString *code = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
-    if (code.length == 0) {
-        [self showToast:@"Enter the code from browser"];
-        return;
-    }
-
+- (void)tryLoginExchange {
+    NSString *code = self.loginTicket;
+    if (code.length == 0 || self.loginBusy) return;
     NSURL *url = [NSURL URLWithString:@"https://api.aethericed.xyz/auth/exchange"];
     NSData *body = [NSJSONSerialization dataWithJSONObject:@{@"code": code} options:0 error:nil];
     if (!url || !body) return;
-
-    self.loginVerifyBtn.enabled = NO;
-    [self.loginVerifyBtn setTitle:@"" forState:UIControlStateNormal];
-    [self.loginSpinner startAnimating];
+    self.loginBusy = YES;
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
@@ -2349,20 +2317,12 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         dispatch_async(dispatch_get_main_queue(), ^{
             ModMenuViewController *strongSelf = weakSelf;
             if (!strongSelf) return;
-            strongSelf.loginVerifyBtn.enabled = YES;
-            [strongSelf.loginVerifyBtn setTitle:@"Submit Code" forState:UIControlStateNormal];
-            [strongSelf.loginSpinner stopAnimating];
-
-            if (error || status != 200 || ![json isKindOfClass:[NSDictionary class]]) {
-                NSString *msg = [json isKindOfClass:[NSDictionary class]] ? json[@"error"] : nil;
-                [strongSelf showToast:(msg.length > 0 ? msg : @"Invalid or expired code")];
-                return;
-            }
+            strongSelf.loginBusy = NO;
+            if (error || status != 200 || ![json isKindOfClass:[NSDictionary class]]) return;
 
             NSString *token = json[@"token"];
             if (![token isKindOfClass:[NSString class]] || token.length == 0) {
-                [strongSelf showToast:@"Invalid response"];
-                return;
+                                return;
             }
 
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -2401,7 +2361,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
             if (resolvedAvatar.length > 0) {
                 [ud setObject:resolvedAvatar forKey:@"aetheric-auth-avatar"];
             }
-            [strongSelf.loginCodeField resignFirstResponder];
+            [strongSelf stopLoginPollWithTitle:@"Continue with Discord"];
+            [[NSNotificationCenter defaultCenter] removeObserver:strongSelf name:UIApplicationDidBecomeActiveNotification object:nil];
             [strongSelf finishAuthAndRevealMenu];
         });
     }] resume];
@@ -2745,6 +2706,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [ud removeObjectForKey:@"aetheric-auth-username"];
     [ud removeObjectForKey:@"aetheric-auth-display-name"];
     [ud removeObjectForKey:@"aetheric-auth-avatar"];
+    [self refreshAccountLabel];
     self.loaderView.hidden = NO;
     self.loaderView.alpha = 1.0;
     self.appContainer.alpha = 0.0;
@@ -3871,22 +3833,6 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
         [strongSelf rebuildHubGrid];
         [strongSelf showToast:@"Saved to Home"];
     }];
-}
-
-- (void)textFieldDidBeginEditing:(UITextField *)textField {
-    if (textField == self.loginCodeField) {
-        [UIView animateWithDuration:0.25 animations:^{
-            self.loginCard.transform = CGAffineTransformMakeTranslation(0, -68);
-        }];
-    }
-}
-
-- (void)textFieldDidEndEditing:(UITextField *)textField {
-    if (textField == self.loginCodeField) {
-        [UIView animateWithDuration:0.25 animations:^{
-            self.loginCard.transform = CGAffineTransformIdentity;
-        }];
-    }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {

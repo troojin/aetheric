@@ -66,32 +66,21 @@ body.native-webview {
 
 .login-sub { font-size: 12.5px; color: var(--gray); text-align: center; margin-top: -6px; }
 .discord-btn {
-  width: 100%; height: 42px; border-radius: 12px;
-  background: #5865F2; color: #fff; font-size: 14px; font-weight: 600;
-  border: 1px solid rgba(255,255,255,0.18);
+  width: 100%; height: 44px; border-radius: 14px;
+  background: rgba(255,255,255,0.92); color: #000; font-size: 14px; font-weight: 600;
+  border: 1px solid rgba(255,255,255,0.3);
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  transition: transform 0.2s ease, background 0.2s ease;
 }
-.discord-btn:hover { background: #4752C4; }
-.code-row {
-  width: 100%; display: flex; align-items: center; gap: 6px;
-  background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 4px 4px 4px 12px;
-}
-.code-row input {
-  flex: 1; min-width: 0; background: transparent; border: none; color: var(--white);
-  font-family: var(--font-mono); font-size: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
-  user-select: text; -webkit-user-select: text;
-}
-.code-row input::placeholder { color: var(--dim); font-family: var(--font-sans); font-weight: 400; letter-spacing: normal; text-transform: none; }
-.paste-btn {
-  height: 30px; padding: 0 10px; border-radius: 8px;
-  background: rgba(255,255,255,0.08); color: var(--white); font-size: 12px; font-weight: 500;
-}
-.paste-btn:hover { background: rgba(255,255,255,0.14); }
-.submit-btn {
-  width: 100%; height: 40px; border-radius: 12px;
-  background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600;
-}
-.submit-btn:hover { opacity: 0.9; }
+.discord-btn:hover { background: #fff; }
+.acct { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.acct-av { width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,0.08); object-fit: cover; flex-shrink: 0; }
+.acct-av:not([src]) { visibility: hidden; }
+.logout-btn { height: 32px; padding: 0 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: #fff; font-size: 12px; font-weight: 500; flex-shrink: 0; }
+.logout-btn:active { transform: scale(0.96); }
+.discord-btn:active { transform: scale(0.97); }
+.discord-btn:disabled { opacity: 0.7; }
+.login-status { min-height: 16px; font-size: 12px; color: var(--dim); text-align: center; }
 .hidden { display: none !important; }
 
 button, input, textarea {
@@ -150,10 +139,11 @@ button:disabled {
 .loader-card {
   position: relative; isolation: isolate; overflow: hidden;
   width: 300px;
-  background: var(--sidebar-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--border);
+  background: linear-gradient(160deg, rgba(255,255,255,0.07), rgba(255,255,255,0.02) 60%), rgba(10,10,10,0.6);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: 0 20px 60px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.08);
   border-radius: 24px;
   padding: 30px 26px;
   display: flex;
@@ -1161,7 +1151,7 @@ button { touch-action: manipulation; }
 
 <div id="loader" class="loader-overlay">
   <div id="loaderLoading" class="loader-card"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div>
-  <div id="loaderLogin" class="loader-card hidden"><div class="loader-title">Aetheric</div><div class="login-sub">Copy link, sign in, then paste code</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div class="code-row"><input id="loginCodeInput" type="text" placeholder="Enter code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="loginPasteBtn" class="paste-btn" type="button">Paste</button></div><button id="loginSubmitBtn" class="submit-btn" type="button">Submit Code</button></div>
+  <div id="loaderLogin" class="loader-card hidden"><div class="loader-title">Aetheric</div><div class="login-sub">Sign in with Discord to continue</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div id="loginStatus" class="login-status"></div></div>
 </div>
 
 <div id="app" class="app-container" style="opacity:0">
@@ -1219,6 +1209,8 @@ button { touch-action: manipulation; }
     </div></div>
 
     <div id="page-4" class="page"><div class="card card-set"><div class="scroll-area">
+      <div class="sec-header">ACCOUNT</div>
+      <div id="acctRow" class="set-row no-border"><div class="acct"><img id="acctAv" class="acct-av" alt=""><div><div id="acctName" class="set-title">Not signed in</div><div id="acctSub" class="set-sub">Discord account</div></div></div><button id="logoutBtn" class="logout-btn" type="button">Log out</button></div>
       <div class="sec-header">APPEARANCE</div>
       <div class="set-row no-border"><div><div class="set-title">Sidebar position</div><div class="set-sub">Switch left or right side</div></div>
         <div id="sideSegment" class="seg-control" style="width:118px"><button class="seg-btn active" data-side="0">Right</button><button class="seg-btn" data-side="1">Left</button></div></div>
@@ -2157,7 +2149,12 @@ button { touch-action: manipulation; }
     document.querySelectorAll("#logLevels .seg-btn").forEach(x => x.classList.toggle("active", x === b));
     refreshLogs();
   });
-  $("copyLogsBtn").onclick = () => copyText(logs[state.logTab].join("\n"), "Logs copied");
+  $("copyLogsBtn").onclick = () => {
+    const rbx = state.logTab === 1, lv = state.logLv || "all";
+    const out = logs[state.logTab].filter(l => lv === "all" || lvOf(lineClass(l, rbx)) === lv);
+    if (!out.length) return toast("Nothing to copy");
+    copyText(out.join("\n"), lv === "all" ? "Logs copied" : `${lv[0].toUpperCase()}${lv.slice(1)} logs copied`);
+  };
   $("clearLogsBtn").onclick = () => { logs[state.logTab] = []; refreshLogs(); };
 
   ["compact", "hl", "swipe", "logo", "logoClick", "antiAfk", "bgKeepAlive"].forEach(k => {
@@ -2290,44 +2287,75 @@ button { touch-action: manipulation; }
     $("loaderLogin").classList.remove("hidden");
   };
 
-  $("discordCopyBtn").onclick = () => {
-    const devId = encodeURIComponent(window.__AETHERIC_DEVICE_ID__ || "unknown");
-    const url = `https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=code`;
-    copyText(url, "Login link copied — open in browser");
-    $("discordCopyBtn").textContent = "Copied Link ✓";
-    setTimeout(() => { $("discordCopyBtn").textContent = "Continue with Discord"; }, 1800);
+  const setAccount = u => {
+    if (!u) { $("acctName").textContent = "Not signed in"; $("acctAv").removeAttribute("src"); return; }
+    $("acctName").textContent = u.username || "Discord user";
+    const av = u.avatar_url || u.avatar || "";
+    if (/^https?:/.test(av)) $("acctAv").src = av; else $("acctAv").removeAttribute("src");
+    localStorage.setItem("aetheric-auth-user", JSON.stringify({ username: u.username, avatar_url: av }));
   };
-  $("loginPasteBtn").onclick = async () => {
-    const text = (await readClip()).trim().toUpperCase();
-    if (!text) return toast("Clipboard is empty");
-    $("loginCodeInput").value = text;
+  const loadMe = async tk => {
+    try {
+      const res = await fetch("https://api.aethericed.xyz/auth/me", { headers: { Authorization: `Bearer ${tk}` } });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.user) setAccount(d.user);
+    } catch {}
   };
-  $("loginSubmitBtn").onclick = async () => {
-    const code = $("loginCodeInput").value.trim().toUpperCase();
-    if (!code) return toast("Enter the code from browser");
-    $("loginSubmitBtn").disabled = true;
-    $("loginSubmitBtn").textContent = "Checking...";
+  try { setAccount(JSON.parse(localStorage.getItem("aetheric-auth-user") || "null")); } catch {}
+  $("logoutBtn").onclick = () => {
+    const tk = localStorage.getItem("aetheric-auth-token");
+    if (tk) fetch("https://api.aethericed.xyz/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${tk}` } }).catch(() => {});
+    localStorage.removeItem("aetheric-auth-token");
+    localStorage.removeItem("aetheric-auth-user");
+    setAccount(null);
+    $("app").style.opacity = "0";
+    $("loader").classList.remove("hidden");
+    $("loaderLoading").classList.add("hidden");
+    $("loaderLogin").classList.remove("hidden");
+    toast("Logged out");
+  };
+
+  let loginPoll = 0, loginTicket = "", loginBusy = false;
+  const stopLogin = msg => {
+    clearInterval(loginPoll); loginPoll = 0; loginTicket = "";
+    $("discordCopyBtn").disabled = false;
+    $("discordCopyBtn").textContent = "Continue with Discord";
+    $("loginStatus").textContent = msg || "";
+  };
+  const tryLogin = async () => {
+    if (!loginTicket || loginBusy) return;
+    loginBusy = true;
     try {
       const res = await fetch("https://api.aethericed.xyz/auth/exchange", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code })
+        body: JSON.stringify({ code: loginTicket })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.token) {
-        toast(data.error || "Invalid or expired code");
-        return;
+      if (res.ok && data.token) {
+        localStorage.setItem("aetheric-auth-token", data.token);
+        if (data.username) { appendLog(`Signed in as ${data.username}`); setAccount({ username: data.username, avatar_url: data.avatar_url }); }
+        loadMe(data.token);
+        stopLogin();
+        revealApp();
       }
-      localStorage.setItem("aetheric-auth-token", data.token);
-      if (data.username) appendLog(`Signed in as ${data.username}`);
-      revealApp();
-    } catch {
-      toast("Network error");
-    } finally {
-      $("loginSubmitBtn").disabled = false;
-      $("loginSubmitBtn").textContent = "Submit Code";
-    }
+    } catch {}
+    loginBusy = false;
   };
+  $("discordCopyBtn").onclick = () => {
+    const rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
+    loginTicket = Array.from(rnd, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const devId = encodeURIComponent(window.__AETHERIC_DEVICE_ID__ || "unknown");
+    window.open(`https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=app&ticket=${loginTicket}`);
+    $("discordCopyBtn").disabled = true;
+    $("discordCopyBtn").textContent = "Waiting for Discord…";
+    $("loginStatus").textContent = "Finish signing in in your browser";
+    clearInterval(loginPoll);
+    const t0 = Date.now();
+    loginPoll = setInterval(() => { if (Date.now() - t0 > 3e5) stopLogin("Timed out — try again"); else tryLogin(); }, 2000);
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tryLogin(); });
+  addEventListener("focus", tryLogin);
 
   (async () => {
     const saved = localStorage.getItem("aetheric-auth-token");
@@ -2345,6 +2373,8 @@ button { touch-action: manipulation; }
         showLoginCard();
         return;
       }
+      const d = await res.json().catch(() => ({}));
+      if (d.user) setAccount(d.user);
     } catch {}
     setTimeout(revealApp, 500);
   })();
