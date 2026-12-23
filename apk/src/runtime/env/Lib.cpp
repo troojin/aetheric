@@ -1769,7 +1769,6 @@ int envHttpPostImpl(lua_State *L) {
 }
 
 void envRegisterCryptAndCodecLibs(lua_State *L, int envIdx) {
-    envEnsureSubtable(L, envIdx, "crypt");
     envRegisterAliases(L, kB64EncAliases, sizeof(kB64EncAliases) / sizeof(kB64EncAliases[0]), l_base64encode);
     envRegisterAliases(L, kB64DecAliases, sizeof(kB64DecAliases) / sizeof(kB64DecAliases[0]), l_base64decode);
     envRegisterAliases(L, kLz4CompAliases, sizeof(kLz4CompAliases) / sizeof(kLz4CompAliases[0]), l_lz4compress);

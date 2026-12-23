@@ -221,6 +221,18 @@ int fallbackToIntegerX(lua_State *L, int idx, int *isnum) {
     return ok ? static_cast<int>(d) : 0;
 }
 
+int fallbackIsC(lua_State *L, int idx) {
+    RawTValue *o = indexToSlot(L, idx);
+    if (!o || o->tt != AETHERIC_LUA_TFUNCTION || !o->value) return 0;
+    return reinterpret_cast<uint8_t *>(o->value)[3] ? 1 : 0;
+}
+
+int fallbackIsL(lua_State *L, int idx) {
+    RawTValue *o = indexToSlot(L, idx);
+    if (!o || o->tt != AETHERIC_LUA_TFUNCTION || !o->value) return 0;
+    return reinterpret_cast<uint8_t *>(o->value)[3] ? 0 : 1;
+}
+
 int fallbackToBoolean(lua_State *L, int idx) {
     RawTValue *o = indexToSlot(L, idx);
     if (!o || o->tt == AETHERIC_LUA_TNIL) return 0;
@@ -1246,8 +1258,8 @@ void populateEnvAPI(uintptr_t base, const VersionOffsets *off) {
     gEnvAPI.pushvalue = reinterpret_cast<decltype(gEnvAPI.pushvalue)>(at(off->luaPushValue));
     gEnvAPI.type = reinterpret_cast<decltype(gEnvAPI.type)>(at(off->luaType));
     gEnvAPI.typename_fn = reinterpret_cast<decltype(gEnvAPI.typename_fn)>(at(off->luaTypename));
-    gEnvAPI.iscfunction = reinterpret_cast<decltype(gEnvAPI.iscfunction)>(at(off->luaIsCFunction));
-    gEnvAPI.isLfunction = reinterpret_cast<decltype(gEnvAPI.isLfunction)>(at(off->luaIsLFunction));
+    gEnvAPI.iscfunction = fallbackIsC;
+    gEnvAPI.isLfunction = fallbackIsL;
     gEnvAPI.tonumberx = off->luaToNumberX ? reinterpret_cast<decltype(gEnvAPI.tonumberx)>(at(off->luaToNumberX)) : fallbackToNumberX;
     gEnvAPI.tointegerx = off->luaToIntegerX ? reinterpret_cast<decltype(gEnvAPI.tointegerx)>(at(off->luaToIntegerX)) : fallbackToIntegerX;
     gEnvAPI.toboolean = off->luaToBoolean ? reinterpret_cast<decltype(gEnvAPI.toboolean)>(at(off->luaToBoolean)) : fallbackToBoolean;

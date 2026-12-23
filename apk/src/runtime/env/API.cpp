@@ -411,7 +411,8 @@ static int l_iscclosure(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "expected function");
     }
-    gEnvLua.pushboolean(L, gEnvLua.iscfunction(L, 1) ? 1 : 0);
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
+    gEnvLua.pushboolean(L, (tv && tv->value && reinterpret_cast<uint8_t *>(tv->value)[3]) ? 1 : 0);
     return 1;
 }
 
@@ -419,7 +420,8 @@ static int l_islclosure(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "expected function");
     }
-    gEnvLua.pushboolean(L, gEnvLua.isLfunction(L, 1) ? 1 : 0);
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
+    gEnvLua.pushboolean(L, (tv && tv->value && !reinterpret_cast<uint8_t *>(tv->value)[3]) ? 1 : 0);
     return 1;
 }
 
@@ -1627,7 +1629,7 @@ static void pushDebugInfoForClosure(lua_State *L, void *cl) {
     gEnvLua.setfield(L, tbl, "currentline");
     gEnvLua.pushinteger(L, nparams);
     gEnvLua.setfield(L, tbl, "numparams");
-    gEnvLua.pushboolean(L, isvararg ? 1 : 0);
+    gEnvLua.pushinteger(L, isvararg ? 1 : 0);
     gEnvLua.setfield(L, tbl, "is_vararg");
 }
 

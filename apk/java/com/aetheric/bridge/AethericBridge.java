@@ -8,7 +8,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.os.Build;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
+import android.widget.ImageView;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -111,7 +118,10 @@ public class AethericBridge {
         sVisible = v;
         act.runOnUiThread(new Runnable() {
             public void run() {
-                if (sOverlay != null) sOverlay.setVisibility(v ? View.VISIBLE : View.GONE);
+                if (sOverlay != null) {
+                    sOverlay.setVisibility(v ? View.VISIBLE : View.GONE);
+                    if (v) sOverlay.web.onResume(); else sOverlay.web.onPause();
+                }
             }
         });
     }
@@ -233,11 +243,67 @@ public class AethericBridge {
         boolean edge;
         float rl, rt, rr, rb;
         float dens;
+        boolean open;
+        ImageView bg;
+        Activity act;
         List<String> pending = new ArrayList<String>();
+
+        SurfaceView findSv(View v) {
+            if (v instanceof SurfaceView && v.getWidth() > 0) return (SurfaceView) v;
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    SurfaceView r = findSv(g.getChildAt(i));
+                    if (r != null) return r;
+                }
+            }
+            return null;
+        }
+
+        void setOpen(final boolean o) {
+            act.runOnUiThread(new Runnable() {
+                public void run() {
+                    if (o == open) return;
+                    open = o;
+                    if (!o) {
+                        final ImageView b = bg;
+                        bg = null;
+                        if (b != null) b.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                            public void run() {
+                                removeView(b);
+                            }
+                        });
+                        return;
+                    }
+                    if (Build.VERSION.SDK_INT < 26) return;
+                    SurfaceView sv = findSv(act.getWindow().getDecorView());
+                    if (sv == null) return;
+                    final Bitmap bm = Bitmap.createBitmap(Math.max(1, sv.getWidth() / 8), Math.max(1, sv.getHeight() / 8), Bitmap.Config.ARGB_8888);
+                    try {
+                        PixelCopy.request(sv, bm, new PixelCopy.OnPixelCopyFinishedListener() {
+                            public void onPixelCopyFinished(int r) {
+                                if (r != PixelCopy.SUCCESS || !open || bg != null) return;
+                                ImageView iv = new ImageView(act);
+                                iv.setScaleType(ImageView.ScaleType.FIT_XY);
+                                iv.setImageBitmap(bm);
+                                iv.setColorFilter(Color.argb(110, 0, 0, 0));
+                                if (Build.VERSION.SDK_INT >= 31) iv.setRenderEffect(RenderEffect.createBlurEffect(14f, 14f, Shader.TileMode.CLAMP));
+                                iv.setAlpha(0f);
+                                addView(iv, 0, new FrameLayout.LayoutParams(-1, -1));
+                                iv.animate().alpha(1f).setDuration(220);
+                                bg = iv;
+                            }
+                        }, new Handler(Looper.getMainLooper()));
+                    } catch (Throwable t) {
+                    }
+                }
+            });
+        }
 
         @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
         Overlay(final Activity act) {
             super(act);
+            this.act = act;
             dens = act.getResources().getDisplayMetrics().density;
             setBackgroundColor(Color.TRANSPARENT);
             web = new WebView(act);
@@ -361,6 +427,7 @@ public class AethericBridge {
                     o.showLogo = m.optBoolean("showLogo");
                     o.edge = m.optInt("edge") == 1;
                     o.hidden = m.optBoolean("hidden");
+                    o.setOpen(!o.hidden);
                 } else if (t.equals("copyText")) {
                     final String text = m.optString("text");
                     act.runOnUiThread(new Runnable() {
