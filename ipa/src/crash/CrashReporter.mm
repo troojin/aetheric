@@ -42,6 +42,9 @@ static volatile uint64_t gLastVmPumpMs = 0;
 static volatile sig_atomic_t gInSession = 0;
 static volatile sig_atomic_t gFreezeWritten = 0;
 static BOOL gCrashAlertActive = NO;
+static NSString *gLastAutoSent = nil;
+static NSMutableDictionary<NSString *, NSNumber *> *gExecSeen = nil;
+static int gExecSent = 0;
 
 static uintptr_t gModMenuBase = 0;
 static uintptr_t gModMenuEnd = 0;
@@ -780,6 +783,11 @@ static NSString *resolveDiscordAvatarUrl(NSString *userId, NSString *avatarRaw, 
     return nil;
 }
 
+static NSString *unsentCrashPath(void) {
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    return [(docs.firstObject ?: NSTemporaryDirectory()) stringByAppendingPathComponent:@"crash_unsent.txt"];
+}
+
 static void postWebhookWithAvatar(NSString *report,
                                   NSString *username,
                                   NSString *displayName,
@@ -798,7 +806,7 @@ static void postWebhookWithAvatar(NSString *report,
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
-        @{@"name": @"Aetheric", @"value": @"1.02", @"inline": @YES},
+        @{@"name": @"Aetheric", @"value": @"2.04", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
@@ -881,6 +889,9 @@ static void postWebhookWithAvatar(NSString *report,
         (void)data;
         NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         BOOL ok = (!error && code >= 200 && code < 300);
+        if (!ok) {
+            [report writeToFile:unsentCrashPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
         [ModMenuManager showToast:(ok ? @"Crash report sent" : @"Failed to send crash report")];
     }] resume];
 }
@@ -965,6 +976,14 @@ static void sendCrashReportToWebhook(NSString *report) {
     });
 }
 
+static void autoSendCrashReport(NSString *report) {
+    if (report.length == 0 || [report isEqualToString:gLastAutoSent]) {
+        return;
+    }
+    gLastAutoSent = [report copy];
+    sendCrashReportToWebhook(report);
+}
+
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     if (gCrashAlertActive) {
         return;
@@ -989,7 +1008,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
                                             handler:^(__unused UIAlertAction *action) {
         gCrashAlertActive = NO;
         gFreezeWritten = 0;
-        sendCrashReportToWebhook(report);
+        autoSendCrashReport(report);
         if (gCrashPath[0] != '\0') {
             unlink(gCrashPath);
         }
@@ -1032,12 +1051,8 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
             refreshImageRanges();
             installSignalAndMachHandlers();
             [self setBreadcrumb:"app:active"];
-            if (gFreezeWritten) {
-                [self presentPendingCrashAlertIfNeeded];
-            }
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
-            checkFreezeState(3000ULL, 4000ULL, 7000ULL);
             gInForeground = 0;
             clearStageFile();
         }];
@@ -1045,11 +1060,6 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
             gInForeground = 0;
             clearStageFile();
         }];
-
-        pthread_t wdThread = nullptr;
-        if (pthread_create(&wdThread, nullptr, freezeWatchdogThread, nullptr) == 0 && wdThread) {
-            pthread_detach(wdThread);
-        }
     });
 }
 
@@ -1143,23 +1153,76 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     }
 }
 
++ (void)reportExecError:(NSString *)kind message:(NSString *)message {
+    if (message.length == 0) {
+        return;
+    }
+    NSString *msg = message.length > 1500 ? [message substringToIndex:1500] : message;
+    NSString *key = [NSString stringWithFormat:@"%@|%@", kind ?: @"", msg];
+    double now = [[NSDate date] timeIntervalSince1970];
+    @synchronized (self) {
+        if (!gExecSeen) {
+            gExecSeen = [NSMutableDictionary dictionary];
+        }
+        NSNumber *prev = gExecSeen[key];
+        if (prev && now - prev.doubleValue < 60.0) {
+            return;
+        }
+        if (gExecSent >= 25) {
+            return;
+        }
+        gExecSeen[key] = @(now);
+        gExecSent++;
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *payload = @{
+        @"kind": kind ?: @"",
+        @"error": msg,
+        @"platform": @"iOS",
+        @"version": @"2.04",
+        @"roblox_username": [ud stringForKey:@"aetheric-roblox-username"] ?: @"",
+        @"roblox_display": [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"",
+        @"roblox_id": @([[ud objectForKey:@"aetheric-roblox-userid"] longLongValue]),
+        @"discord_username": [ud stringForKey:@"aetheric-auth-username"] ?: @"",
+        @"discord_id": [ud stringForKey:@"aetheric-auth-user-id"] ?: @"",
+        @"script_preview": [NSString stringWithUTF8String:gLastExec] ?: @""
+    };
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSURL *url = [NSURL URLWithString:@"https://api.aethericed.xyz/exec-error"];
+    if (!body || !url) {
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 15.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        (void)d;
+        (void)r;
+        (void)e;
+    }] resume];
+}
+
 + (void)presentPendingCrashAlertIfNeeded {
     NSString *report = nil;
     if (gCrashPath[0] != '\0') {
         NSString *path = [NSString stringWithUTF8String:gCrashPath];
         report = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    }
-    if ((!report || report.length == 0) && gStagePath[0] != '\0') {
-        NSString *sPath = [NSString stringWithUTF8String:gStagePath];
-        NSString *stageTxt = [NSString stringWithContentsOfFile:sPath encoding:NSUTF8StringEncoding error:nil];
-        if (stageTxt && stageTxt.length > 0) {
-            report = [NSString stringWithFormat:@"Silent Force-Close (no Mach/signal caught)\n%@", stageTxt];
+        if (report.length > 0) {
+            unlink(gCrashPath);
         }
     }
     clearStageFile();
+    NSString *unsent = [NSString stringWithContentsOfFile:unsentCrashPath() encoding:NSUTF8StringEncoding error:nil];
+    if (unsent.length > 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:unsentCrashPath() error:nil];
+        autoSendCrashReport(unsent);
+    }
     if (!report || report.length == 0) {
         return;
     }
+    autoSendCrashReport(report);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         tryPresentAlertWithReport(report, 15);
     });

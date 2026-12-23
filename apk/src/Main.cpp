@@ -94,8 +94,10 @@ void *initThread(void *arg) {
     ensureJavaVM();
     AethericCrashReporter::setBreadcrumb("app:jvm_ready");
     ModMenuManager::installEarlyGuards();
+    AethericCrashReporter::flushUnsentReports();
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {
+        AethericCrashReporter::autoSendCrashReport(pending);
         AETH_LOGW("initThread: pending crash report detected (%zu bytes)", pending.size());
         ModMenuManager::appendLog("System: Previous crash report detected");
         ModMenuManager::showPendingCrashAlert(pending);

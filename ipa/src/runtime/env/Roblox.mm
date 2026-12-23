@@ -532,11 +532,13 @@ static int hook_onSignalNamecallLua(lua_State *L) {
 }
 
 static int l_cloneref(lua_State *L) {
+    int t = gEnvLua.type(L, 1);
+    if (t == AETHERIC_LUA_TNIL || t < 0) {
+        gEnvLua.pushnil(L);
+        return 1;
+    }
     void **instSp = extractInstanceShared(L, 1);
     if (!instSp || !instSp[0]) {
-        int t = gEnvLua.type(L, 1);
-        int gt = (t == AETHERIC_LUA_TUSERDATA && gEnvLua.getuserdatatag) ? gEnvLua.getuserdatatag(L, 1) : -1;
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: cloneref rejected arg (type=%d tag=%d exp=%u)", t, gt, getInstanceTag()]];
         return envRaiseError(L, "expected Instance");
     }
     uint32_t tag = getInstanceTag();
@@ -2840,6 +2842,8 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "replicatesignal", l_noop);
     envRegisterFunction(L, envIdx, "rconsolecreate", l_noop);
     envRegisterFunction(L, envIdx, "rconsolesettitle", l_noop);
+    envRegisterFunction(L, envIdx, "rconsolename", l_noop);
+    envRegisterFunction(L, envIdx, "isluau", l_return_true);
     envRegisterFunction(L, envIdx, "rconsoleprint", l_noop);
     envRegisterFunction(L, envIdx, "rconsoleinfo", l_noop);
     envRegisterFunction(L, envIdx, "rconsolewarn", l_noop);
@@ -2930,6 +2934,9 @@ static void recordRobloxLogEntry(lua_State *L, int msgIdx, int typeIdx) {
     NSString *nsMsg = [[NSString alloc] initWithBytes:msg length:len encoding:NSUTF8StringEncoding];
     if (nsMsg) {
         [ModMenuManager appendRobloxLog:[NSString stringWithFormat:@"[%s] %@", tag, nsMsg]];
+        if (strcmp(tag, "Error") == 0 && [nsMsg hasPrefix:@"Aetheric:"]) {
+            [AethericCrashReporter reportExecError:@"runtime" message:nsMsg];
+        }
     }
 }
 

@@ -21,7 +21,7 @@ export interface SiteConfig {
 export const siteConfig: SiteConfig = rawConfig;
 
 export function getDownloadFilename(ext: string, version?: string): string {
-  const cleanVer = (version || siteConfig.version || "1.01").trim();
+  const cleanVer = (version || siteConfig.version || "2.04").trim();
   const cleanExt = ext.replace(/^\./, "");
   return cleanExt ? `Aetheric-${cleanVer}.${cleanExt}` : `Aetheric-${cleanVer}`;
 }

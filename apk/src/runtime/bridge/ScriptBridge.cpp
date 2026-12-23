@@ -1034,7 +1034,7 @@ void compileForRobloxCore(CompileJob *job) {
     }
     try {
         Luau::CompileOptions opts;
-        opts.optimizationLevel = (job->sourceLen > 48000) ? 1 : 2;
+        opts.optimizationLevel = 1;
         opts.debugLevel = 1;
         opts.typeInfoLevel = 0;
         opts.coverageLevel = 0;
@@ -1566,6 +1566,7 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
     if (!co) {
         gAPI.luaSetTop(baseState, savedTop);
         ModMenuManager::appendLog("Error: Could not create script thread");
+        AethericCrashReporter::reportExecError("thread", "Could not create script thread");
         return;
     }
     if (co != baseState && gAPI.luaGetThreadData && gAPI.off) {
@@ -1595,6 +1596,7 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
         gAPI.luaSetTop(co, 0);
         gAPI.luaSetTop(baseState, savedTop);
         ModMenuManager::appendLog("Error: Failed to load script bytecode");
+        AethericCrashReporter::reportExecError("load", "Failed to load script bytecode");
         return;
     }
 
@@ -1695,14 +1697,18 @@ bool AethericScriptBridge::executeSource(const std::string &source, std::string 
         std::string fetchErr;
         std::string resolved = preprocessHttpLoadstrings(srcCopy, &fetchErr);
         if (resolved.empty()) {
-            ModMenuManager::appendLog("Error: " + (fetchErr.empty() ? std::string("HTTP fetch failed") : fetchErr));
+            std::string e = fetchErr.empty() ? std::string("HTTP fetch failed") : fetchErr;
+            ModMenuManager::appendLog("Error: " + e);
+            AethericCrashReporter::reportExecError("fetch", e);
             return;
         }
         AethericCrashReporter::setBreadcrumb("execute:compile");
         std::string bytecode;
         std::string compileErr;
         if (!compileForRoblox(resolved.data(), resolved.size(), bytecode, compileErr)) {
-            ModMenuManager::appendLog("Error: Script syntax error " + (compileErr.empty() ? std::string("compile error") : compileErr));
+            std::string e = compileErr.empty() ? std::string("compile error") : compileErr;
+            ModMenuManager::appendLog("Error: Script syntax error " + e);
+            AethericCrashReporter::reportExecError("compile", e);
             return;
         }
         QueuedScript item;

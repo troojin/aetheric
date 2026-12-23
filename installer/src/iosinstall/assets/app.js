@@ -46,8 +46,6 @@ const dayMilliseconds = 86400000;
 
 const player = by("keep-awake");
 
-// a-Shell keeps running in the background only while it plays sound, as Open Minis did, so a silent loop
-// starts on the first tap and again on every long operation in case iOS stopped it.
 function keepAwake() {
   if (!player.paused) return;
   try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (_) {}
@@ -65,7 +63,6 @@ document.addEventListener("click", keepAwakeOnFirstTap, true);
 document.addEventListener("keydown", keepAwakeOnFirstTap, true);
 for (const event of ["playing", "stalled", "waiting"]) player.addEventListener(event, () => recordBrowser("background audio " + event));
 player.addEventListener("error", () => recordBrowser("background audio error " + (player.error ? player.error.code : "unknown")));
-// iOS pauses it for calls and other apps' sound; once started by a tap it may be resumed without one.
 player.addEventListener("pause", () => {
   recordBrowser("background audio paused");
   player.play().catch(() => recordBrowser("background audio could not resume"));

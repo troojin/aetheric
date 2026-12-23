@@ -3,6 +3,7 @@
 #include "fs/VirtualFS.h"
 #include "ui/AethericIconData.h"
 #include "ui/BridgeDex.h"
+#include "ui/MenuHtml.h"
 #include "ui/StarfieldData.h"
 #include "crash/CrashReporter.h"
 
@@ -416,7 +417,7 @@ void JNICALL nativeOnSendCrash(JNIEnv *env, jclass clazz, jstring jreport) {
         std::lock_guard<std::mutex> lock(gUiMutex);
         gPendingCrashReport.clear();
     }
-    AethericCrashReporter::sendCrashReportToWebhook(report);
+    AethericCrashReporter::autoSendCrashReport(report);
 }
 
 void JNICALL nativeRecordJavaCrash(JNIEnv *env, jclass clazz, jstring jreport) {
@@ -447,6 +448,7 @@ void JNICALL nativeOnAppForeground(JNIEnv *env, jclass clazz) {
     AethericCrashReporter::setInForeground(true);
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {
+        AethericCrashReporter::autoSendCrashReport(pending);
         ModMenuManager::showPendingCrashAlert(pending);
     }
 }
@@ -592,7 +594,7 @@ bool installOnActivity(JNIEnv *env, jobject act) {
         resetBridgeFields(env, cls);
     }
 
-    jmethodID installMid = cls ? env->GetStaticMethodID(cls, "install", "(Landroid/app/Activity;[B[B)V") : nullptr;
+    jmethodID installMid = cls ? env->GetStaticMethodID(cls, "install", "(Landroid/app/Activity;[B[B[B)V") : nullptr;
     clearException(env, "GetStaticMethodID(install)");
     bool installed = false;
     if (installMid) {
@@ -605,7 +607,12 @@ bool installOnActivity(JNIEnv *env, jobject act) {
         if (jstar) {
             env->SetByteArrayRegion(jstar, 0, static_cast<jsize>(kStarfieldJpgLen), reinterpret_cast<const jbyte *>(kStarfieldJpg));
         }
-        env->CallStaticVoidMethod(cls, installMid, act, jicon, jstar);
+        jbyteArray jhtml = env->NewByteArray(static_cast<jsize>(kAethericMenuHtmlLen));
+        if (jhtml) {
+            env->SetByteArrayRegion(jhtml, 0, static_cast<jsize>(kAethericMenuHtmlLen), reinterpret_cast<const jbyte *>(kAethericMenuHtml));
+        }
+        env->CallStaticVoidMethod(cls, installMid, act, jicon, jstar, jhtml);
+        if (jhtml) env->DeleteLocalRef(jhtml);
         bool hadExc = aethLogAndClearJniException(env, "AethericBridge.install");
         if (jicon) env->DeleteLocalRef(jicon);
         if (jstar) env->DeleteLocalRef(jstar);

@@ -1116,7 +1116,7 @@ static void compileForRobloxCore(CompileJob *job) {
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = (job->len > 48000) ? 1 : 2;
+        compileOptions.optimizationLevel = 1;
         compileOptions.debugLevel = 1;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
@@ -1533,6 +1533,7 @@ static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
     if (!co) {
         gAPI.luaSetTop(baseState, savedTop);
         [ModMenuManager appendLog:@"Error: Could not create script thread"];
+        [AethericCrashReporter reportExecError:@"thread" message:@"Could not create script thread"];
         return;
     }
 
@@ -1571,6 +1572,7 @@ static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
         gAPI.luaSetTop(co, 0);
         gAPI.luaSetTop(baseState, savedTop);
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Failed to load script (%@)", msg]];
+        [AethericCrashReporter reportExecError:@"load" message:msg];
         return;
     }
 
@@ -1856,6 +1858,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
         NSString *resolved = preprocessHttpLoadstrings(sourceCopy, &fetchErr);
         if (!resolved) {
             [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
+            [AethericCrashReporter reportExecError:@"fetch" message:fetchErr ?: @"HTTP fetch failed"];
             return;
         }
         NSData *utf8Data = [resolved dataUsingEncoding:NSUTF8StringEncoding];
@@ -1871,6 +1874,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
                 ? @"compile error"
                 : [NSString stringWithUTF8String:compileErr.c_str()];
             [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Script syntax error %@", msg]];
+            [AethericCrashReporter reportExecError:@"compile" message:msg];
             return;
         }
         QueuedScript item;

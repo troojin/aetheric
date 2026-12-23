@@ -9,6 +9,7 @@ import {
   Routes,
 } from 'discord.js';
 import { BotCommand, commands } from './commands/index.js';
+import { startReportServer } from './reports.js';
 import { handleReactionVerify, JOIN_ROLE_ID } from './verify.js';
 
 const token = process.env.DISCORD_TOKEN;
@@ -37,6 +38,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     body: commands.map((command) => command.data.toJSON()),
   });
   console.log(`Logged in as ${readyClient.user.tag} (synced ${commands.length} commands)`);
+  startReportServer(client);
 });
 
 client.on(Events.Error, (error) => {

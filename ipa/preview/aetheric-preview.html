@@ -9,6 +9,12 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 :root {
+  --spring: cubic-bezier(0.3, 1.25, 0.5, 1);
+  --t-press-in: 0.12s;
+  --t-press-out: 0.25s;
+  --t-page: 0.28s;
+  --t-modal: 0.25s;
+  --t-toast: 0.25s;
   --bg: #040404;
   --sidebar-bg: rgba(6, 6, 6, 0.74);
   --panel-bg: rgba(0, 0, 0, 0.4);
@@ -24,7 +30,6 @@
   --accent: #ffffff;
   --on-accent: #000000;
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  /* Visual Studio Code's default editor font stack */
   --font-mono: Consolas, Menlo, Monaco, "Droid Sans Mono", "Courier New", monospace;
   --code-size: 14px;
   --code-lh: 20px;
@@ -129,7 +134,6 @@ button:disabled {
 #stars.off { opacity: 0; }
 .backdrop { display: none; }
 
-/* ───────── Loader ───────── */
 .loader-overlay {
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(24px);
@@ -196,7 +200,6 @@ button:disabled {
   animation: slideBar 0.85s ease-in-out infinite;
 }
 
-/* ───────── Layout ───────── */
 .app-container {
   position: fixed;
   inset: 0;
@@ -226,10 +229,9 @@ button:disabled {
 
 .page.active {
   display: flex;
-  animation: fadeUpIn 0.5s var(--ease) both;
+  animation: fadeUpIn var(--t-page) var(--ease) both;
 }
 
-/* ───────── Sidebar ───────── */
 .sidebar {
   position: fixed;
   top: 0;
@@ -307,7 +309,6 @@ button:disabled {
 .spacer { flex: 1; }
 .sep { height: 1px; background: var(--border); width: 100%; margin: 4px 0; }
 
-/* ───────── Cards ───────── */
 .card {
   background: var(--card);
   backdrop-filter: blur(6px);
@@ -337,7 +338,6 @@ button:disabled {
 
 .row { display: flex; align-items: center; gap: 8px; }
 
-/* ───────── Search + inputs ───────── */
 .search-wrap {
   flex: 1;
   height: 44px;
@@ -374,7 +374,6 @@ button:disabled {
 
 .search-wrap input::placeholder { color: var(--dim); }
 
-/* ───────── Icon buttons ───────── */
 .icon-btn {
   width: 44px;
   height: 44px;
@@ -415,7 +414,6 @@ button:disabled {
 }
 .fbadge.show { display: flex; }
 
-/* ───────── Filter bar ───────── */
 .filter-bar {
   height: 34px;
   background: var(--panel-bg);
@@ -442,7 +440,6 @@ button:disabled {
 .scroll-area::-webkit-scrollbar { width: 6px; height: 6px; }
 .scroll-area::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
 
-/* ───────── Home list ───────── */
 .script-row {
   height: 54px;
   display: flex;
@@ -474,7 +471,6 @@ button:disabled {
   text-align: center;
 }
 
-/* ───────── Hub ───────── */
 .chips-row { display: flex; gap: 8px; overflow-x: auto; height: 40px; align-items: center; flex-shrink: 0; scrollbar-width: none; }
 .chips-row.none { display: none; }
 .chips-row::-webkit-scrollbar { display: none; }
@@ -502,7 +498,6 @@ button:disabled {
 .full-btn { width: 100%; height: 38px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--white); font-size: 13px; font-weight: 500; margin-top: 4px; }
 @keyframes pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 
-/* ───────── Executor ───────── */
 .exec-toolbar {
   display: flex;
   align-items: center;
@@ -530,6 +525,15 @@ button:disabled {
 
 .exec-btn svg { width: 13px; height: 13px; }
 
+.tab-bar { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+.tab-bar::-webkit-scrollbar { display: none; }
+.tab { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border); color: var(--gray); font-size: 12.5px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.tab.active { background: rgba(255, 255, 255, 0.1); color: var(--white); }
+.tab-x { opacity: 0.6; font-size: 14px; line-height: 1; padding: 0 2px; }
+.tab-x:hover { opacity: 1; }
+.tab-in { width: 90px; background: transparent; border: 0; outline: 0; color: var(--white); font: inherit; }
+.tab-add { width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--border); color: var(--gray); font-size: 16px; flex-shrink: 0; }
+
 .editor-box {
   flex: 1;
   background: var(--panel-bg);
@@ -540,7 +544,6 @@ button:disabled {
   position: relative;
 }
 
-/* Editor + logs + viewers share one code typography */
 .gutter, .code-highlight, .code-input, .logs-view, .viewer-code, .modal-textarea {
   font-family: var(--font-mono);
   font-size: var(--code-size);
@@ -580,8 +583,11 @@ button:disabled {
 .code-highlight { pointer-events: none; color: #d4d4d4; }
 .code-input { color: transparent; caret-color: #fff; resize: none; user-select: text; }
 .code-input.no-hl { color: #d4d4d4; }
+.ph { color: #6b6b6b; z-index: 2; }
+.ph.hidden { display: none; }
+.ph a { pointer-events: auto; cursor: pointer; text-decoration: underline; color: #6b6b6b; }
+.ph a:hover { color: #9a9a9a; }
 
-/* syntax colors: VS Code Dark+ */
 .tok-comment { color: #6a9955; font-style: italic; }
 .tok-str     { color: #ce9178; }
 .tok-num     { color: #b5cea8; }
@@ -615,7 +621,7 @@ button:disabled {
   flex-direction: column;
   gap: 4px;
   z-index: 30;
-  animation: popIn 0.3s var(--ease) both;
+  animation: popIn var(--t-modal) var(--spring) both;
 }
 
 .dropdown.hidden { display: none; }
@@ -636,7 +642,6 @@ button:disabled {
 .drop-opt.active { background: var(--tile); color: var(--white); }
 .drop-opt.active svg { color: #fff; }
 
-/* ───────── Segmented control ───────── */
 .seg-control {
   height: 32px;
   background: var(--panel-bg);
@@ -649,7 +654,6 @@ button:disabled {
 .seg-btn { flex: 1; border-radius: 10px; font-size: 12px; font-weight: 500; color: var(--gray); }
 .seg-btn.active { background: #fff; color: #000; font-weight: 600; }
 
-/* ───────── Logs ───────── */
 .logs-view {
   flex: 1;
   background: var(--panel-bg);
@@ -668,7 +672,6 @@ button:disabled {
 .log-sys  { color: #8ecbff; }
 .log-good { color: #6ee7a0; }
 
-/* ───────── Settings ───────── */
 .sec-header {
   height: 26px;
   display: flex;
@@ -723,7 +726,6 @@ button:disabled {
 .switch input:checked + .slider { background: #fff; border-color: #fff; }
 .switch input:checked + .slider::before { background: #000; transform: translateX(18px); }
 
-/* ───────── Modals ───────── */
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -735,7 +737,7 @@ button:disabled {
   justify-content: center;
   padding: 16px;
   z-index: 40;
-  animation: fadeIn 0.25s var(--ease) both;
+  animation: fadeIn var(--t-modal) ease both;
 }
 
 .modal-overlay.hidden { display: none; }
@@ -749,7 +751,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: popIn 0.36s var(--ease) both;
+  animation: popIn var(--t-modal) var(--spring) both;
 }
 
 .modal-card.sheet  { max-width: 380px; height: 320px; }
@@ -816,7 +818,6 @@ button:disabled {
   color: #000;
 }
 
-/* ───────── Floating logo + toast ───────── */
 .floating-logo img { width: 28px; height: 28px; object-fit: contain; pointer-events: none; }
 .edge-box {
   position: fixed;
@@ -880,12 +881,11 @@ button:disabled {
   opacity: 0;
   pointer-events: none;
   z-index: 60;
-  transition: opacity 0.25s ease, transform 0.4s var(--ease);
+  transition: opacity var(--t-toast) ease, transform var(--t-toast) var(--spring);
 }
 
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* ───────── Hover states (only on devices that can hover) ───────── */
 @media (hover: hover) and (pointer: fine) {
   .hub-card:hover { border-color: var(--border-hover); background: var(--card-hover); }
   .icon-btn:hover { border-color: var(--border-hover); background: rgba(255, 255, 255, 0.1); color: #fff; }
@@ -899,7 +899,6 @@ button:disabled {
   .floating-logo:hover { border-color: rgba(255, 255, 255, 0.5); }
 }
 
-/* ───────── Keyframes ───────── */
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes slideBar { 0% { left: -80px; } 100% { left: 200px; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -919,6 +918,51 @@ button:disabled {
   100% { transform: scale(1.06) translate3d(0, -1%, 0); }
 }
 
+button, .hub-card, .nav-btn, .switch .slider, .seg-btn {
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button:not(:disabled)) {
+  transition: transform var(--t-press-out) var(--spring), opacity var(--t-press-out) ease, background-color 0.3s var(--ease), border-color 0.3s var(--ease), color 0.3s var(--ease);
+}
+button:active:not(:disabled) {
+  transform: scale(0.95);
+  opacity: 0.85;
+  transition-duration: var(--t-press-in), var(--t-press-in), 0.3s, 0.3s, 0.3s;
+  transition-timing-function: ease-out;
+}
+.hub-grid > *, #homeList > * {
+  animation: fadeUpIn var(--t-page) var(--ease) both;
+}
+.hub-grid > *:nth-child(2), #homeList > *:nth-child(2) { animation-delay: 30ms; }
+.hub-grid > *:nth-child(3), #homeList > *:nth-child(3) { animation-delay: 60ms; }
+.hub-grid > *:nth-child(4), #homeList > *:nth-child(4) { animation-delay: 90ms; }
+.hub-grid > *:nth-child(5), #homeList > *:nth-child(5) { animation-delay: 120ms; }
+.hub-grid > *:nth-child(6), #homeList > *:nth-child(6) { animation-delay: 150ms; }
+.hub-grid > *:nth-child(n+7), #homeList > *:nth-child(n+7) { animation-delay: 180ms; }
+.log-count, .fbadge { transition: transform var(--t-press-out) var(--spring), opacity var(--t-press-out) ease; }
+
+.nav-btn { position: relative; }
+.nav-btn::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 0;
+  border-radius: 999px;
+  background: var(--white);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: height var(--t-page) var(--spring), opacity var(--t-page) ease;
+}
+.sidebar.right .nav-btn::before { left: 0; }
+.sidebar.left .nav-btn::before { right: 0; }
+.nav-btn.active::before { height: 18px; opacity: 1; }
+.hub-card, .card, .modal-card { transition: border-color 0.3s var(--ease), background-color 0.3s var(--ease), transform var(--t-page) var(--ease); }
+@media (hover: hover) {
+  .hub-card:hover { border-color: var(--border-hover); background: var(--card-hover); transform: translateY(-2px); }
+}
+.floating-logo, .edge-box { transition: transform var(--t-page) var(--spring), opacity var(--t-page) ease; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -928,13 +972,11 @@ button:disabled {
 }
 
 
-/* ═════════ v4 polish ═════════ */
 html, body { overscroll-behavior: none; }
 body { height: var(--app-h, 100dvh); }
 .app-container { bottom: auto; height: var(--app-h, 100%); }
 button { touch-action: manipulation; }
 
-/* cleaner, less rounded controls */
 .icon-btn { width: 38px; height: 38px; border-radius: 8px; }
 .icon-btn.sz-42 { width: 38px; height: 38px; }
 .icon-btn.sz-40 { width: 36px; height: 36px; }
@@ -991,7 +1033,6 @@ button { touch-action: manipulation; }
 .floating-logo { border-radius: 12px; }
 .filter-clear { display: inline-flex; align-items: center; gap: 4px; }
 
-/* home: compact add button, script rows */
 .card-home .search-wrap { height: 36px; }
 #addScriptBtn { width: 36px; height: 36px; }
 #addScriptBtn svg { width: 15px; height: 15px; }
@@ -1002,14 +1043,12 @@ button { touch-action: manipulation; }
 .empty-msg { flex-direction: column; gap: 8px; height: auto; padding: 28px 12px; line-height: 1.5; }
 .empty-msg svg { width: 22px; height: 22px; opacity: 0.55; }
 
-/* sizes that use desktop space better */
 .card-home { max-width: 520px; max-height: 600px; }
 .card-exec { max-width: 680px; max-height: 620px; }
 .card-logs { max-width: 640px; max-height: 560px; }
 .card-set  { max-width: 520px; max-height: 580px; }
 .hub-wrap  { max-width: 900px; }
 
-/* hub */
 .hub-card { border-radius: 12px; }
 .badge { gap: 4px; border-radius: 5px; }
 .badge svg { width: 11px; height: 11px; }
@@ -1038,7 +1077,6 @@ button { touch-action: manipulation; }
   background: url("https://aethericed.xyz/images/starfield.webp") center / cover;
   animation: subtleDrift 22s ease-in-out infinite alternate;
 }
-/* v5 */
 *, *::before, *::after { box-shadow: none !important; text-shadow: none !important; }
 .tok-link { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .logs-view { white-space: normal; padding: 6px; }
@@ -1057,7 +1095,6 @@ button { touch-action: manipulation; }
 .toast .t-ic svg { width: 16px; height: 16px; }
 .hub-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .hub-card::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0.55; mix-blend-mode: screen; background: url("https://aethericed.xyz/images/starfield.webp") center / cover; }
-/* game artwork: faded banner behind content + icon */
 .hub-card, .script-row, .modal-card.viewer { position: relative; isolation: isolate; overflow: hidden; }
 .gbg {
   position: absolute; inset: 0; z-index: -2; pointer-events: none;
@@ -1099,7 +1136,6 @@ button { touch-action: manipulation; }
 .viewer-sub { font-size: 12px; color: var(--gray); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 .modal-card.viewer > :not(.gbg) { position: relative; }
 
-/* filter sheet */
 .modal-card.filter { max-width: 420px; max-height: min(88%, 580px); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .filter-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 2px; }
@@ -1107,17 +1143,14 @@ button { touch-action: manipulation; }
 .f-label svg { width: 14px; height: 14px; }
 .f-opts { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* settings: clean icons, no boxes */
 .set-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .set-ic { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--gray); flex-shrink: 0; background: none; border: none; }
 .set-ic svg { width: 18px; height: 18px; }
 
 .code-highlight, .code-input, .gutter { tab-size: 4; }
 
-/* logs + output stay plain */
 #page-3, #page-3 * { animation: none !important; transition: none !important; }
 
-/* mobile */
 @media (max-width: 620px) {
   :root { --code-size: 13px; --code-lh: 19px; }
   .main-area { padding: 8px; }
@@ -1172,13 +1205,14 @@ button { touch-action: manipulation; }
         <button id="clearExecBtn" class="icon-btn sz-42" title="Clear"><i data-ic="trash"></i></button>
         <input id="fileInput" type="file" accept=".lua,.txt,*/*" hidden>
       </div>
+      <div id="tabBar" class="tab-bar"></div>
       <div class="editor-box">
         <div id="lineNumbers" class="gutter">1</div>
         <div class="code-wrap">
           <pre id="codeHighlight" class="code-highlight" aria-hidden="true"></pre>
-          <textarea id="codeInput" class="code-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">-- Website: https://aethericed.xyz/
--- Discord: https://discord.gg/aetheric
-</textarea>
+          <textarea id="codeInput" class="code-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+          <pre id="phText" class="code-highlight ph">-- Website: <a data-u="https://aethericed.xyz/">https://aethericed.xyz/</a>
+-- Discord: <a data-u="https://discord.gg/aetheric">https://discord.gg/aetheric</a></pre>
         </div>
       </div>
     </div></div>
@@ -1351,6 +1385,58 @@ button { touch-action: manipulation; }
   const defaults = { stars: true, compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", clipMode: false, antiAfk: true, bgKeepAlive: true };
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  const cloud = (() => {
+    const map = { scripts: "aetheric-menu-scripts", tabs: "aetheric-exec-tabs" };
+    const tok = () => localStorage.getItem("aetheric-auth-token");
+    const timers = {};
+    const hooks = {};
+    const call = (method, path, body) => fetch("https://api.aethericed.xyz" + path, { method, headers: { Authorization: "Bearer " + tok(), "Content-Type": "application/json" }, body: body && JSON.stringify(body) }).then(r => r.ok ? r.json() : null).catch(() => null);
+    const push = async k => {
+      const r = await call("PUT", "/sync/" + k, { value: load(map[k], []) });
+      if (r && r.updated_at) { store("aetheric-sync-dirty-" + k, false); store("aetheric-sync-at-" + k, r.updated_at); }
+    };
+    const mark = k => {
+      const t0 = tok();
+      if (!t0) return;
+      store("aetheric-sync-dirty-" + k, true);
+      clearTimeout(timers[k]);
+      timers[k] = setTimeout(() => { if (tok() === t0) push(k); }, 1500);
+    };
+    const pull = async () => {
+      if (!tok()) return;
+      const r = await call("GET", "/sync");
+      if (!r || !r.items) return;
+      const prev = localStorage.getItem("aetheric-sync-user");
+      if (r.user_id) localStorage.setItem("aetheric-sync-user", r.user_id);
+      const fresh = !!prev && !!r.user_id && prev !== r.user_id;
+      for (const k of Object.keys(map)) {
+        if (fresh) {
+          const v = r.items[k] ? r.items[k].value : (k === "tabs" ? [{ id: 1, name: "Script 1", code: "" }] : []);
+          store(map[k], v);
+          store("aetheric-sync-dirty-" + k, false);
+          store("aetheric-sync-at-" + k, r.items[k] ? r.items[k].updated_at : "");
+          hooks[k] && hooks[k](v);
+          continue;
+        }
+        const s = r.items[k], local = load(map[k], []), seen = load("aetheric-sync-at-" + k, "");
+        const dirty = load("aetheric-sync-dirty-" + k, false) || (!seen && local.length > 0);
+        if (!s) { if (local.length) await push(k); continue; }
+        if (dirty) {
+          if (k === "scripts" && s.updated_at !== seen) {
+            const key = x => x.id || x.name + "\0" + x.code, have = new Set(local.map(key));
+            store(map[k], local.concat(s.value.filter(x => !have.has(key(x)))));
+            hooks[k] && hooks[k](load(map[k], []));
+          }
+          await push(k);
+        } else if (s.updated_at !== seen) {
+          store(map[k], s.value);
+          store("aetheric-sync-at-" + k, s.updated_at);
+          hooks[k] && hooks[k](s.value);
+        }
+      }
+    };
+    return { mark, pull, hooks };
+  })();
   const settings = Object.assign({}, defaults, load("aetheric-menu-settings", {}));
   let savedScripts = load("aetheric-menu-scripts", []);
   const logs = { 0: [], 1: [] };
@@ -1361,7 +1447,7 @@ button { touch-action: manipulation; }
   const attr = s => esc(s).replace(/"/g, "&quot;");
   const ts = () => new Date().toTimeString().slice(0, 8);
   const saveSettings = () => store("aetheric-menu-settings", settings);
-  const persist = () => store("aetheric-menu-scripts", savedScripts);
+  const persist = () => { store("aetheric-menu-scripts", savedScripts); cloud.mark("scripts"); };
 
   let toastT;
   function toast(msg) {
@@ -1372,7 +1458,6 @@ button { touch-action: manipulation; }
     clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1900);
   }
 
-  /* ───── Syntax highlighting ───── */
   const W = s => new Set(s.split(" "));
   const KW = W("and break do else elseif end for function goto if in local not or repeat return then until while continue");
   const LIT = W("true false nil");
@@ -1418,7 +1503,6 @@ button { touch-action: manipulation; }
     return out + esc(src.slice(last));
   }
 
-  /* ───── Logs ───── */
   function log(tab, msg) {
     if (!msg) return;
     logs[tab].push(`[${ts()}] ${msg}`);
@@ -1482,7 +1566,6 @@ button { touch-action: manipulation; }
     if (typeof window.onRunScript === "function") window.onRunScript(src);
   }
 
-  /* ───── Pages / layout ───── */
   function selectPage(i) {
     state.page = i; document.activeElement?.blur?.();
     document.querySelectorAll(".page").forEach((p, n) => p.classList.toggle("active", n === i));
@@ -1516,11 +1599,6 @@ button { touch-action: manipulation; }
     postNative({ type: "logoRect", x: flRect.left, y: flRect.top, w: flRect.width, h: flRect.height, hidden: !!(state.hidden || state.exited), showLogo: showTrigger });
   }
 
-  /* ═════════ Game data: ScriptBlox → Roblox ═════════
-     ScriptBlox list items carry no place ID, so it is read (lazily, once) from the documented
-     individual endpoint:  GET /api/script/:slug  →  script.game.gameId (the Roblox Place ID)
-     Roblox:  place → universe (apis.roblox.com), name (games.roblox.com),
-              icon + banner (thumbnails.roblox.com). Point RBX at a proxy if the host blocks CORS. */
   const SB = "https://scriptblox.com";
   const RBX = { universe: "https://apis.roblox.com/universes/v1/places/", games: "https://games.roblox.com/v1/games", thumbs: "https://thumbnails.roblox.com/v1" };
   const DAY = 864e5, NEG = 18e5;
@@ -1537,7 +1615,7 @@ button { touch-action: manipulation; }
     }, 600);
   };
   const fresh = (e, ttl) => !!e && Date.now() - e.t < (e.v == null ? NEG : ttl);
-  const neg = failed => ({ v: null, t: failed ? Date.now() - NEG + 12e4 : Date.now() }); // failures retry after ~2 min
+  const neg = failed => ({ v: null, t: failed ? Date.now() - NEG + 12e4 : Date.now() });
 
   let active = 0; const queue = [];
   const pump = () => { while (active < 4 && queue.length) { active++; queue.shift()(); } };
@@ -1603,7 +1681,7 @@ button { touch-action: manipulation; }
       const icon = ico?.data?.find(d => String(d.targetId) === id && d.state === "Completed")?.imageUrl || "";
       const thumb = thm?.data?.find(d => String(d.universeId) === id)?.thumbnails?.find(t => t.state === "Completed" && t.imageUrl)?.imageUrl || "";
       const v = name || icon || thumb ? { name, icon, thumb } : null;
-      gc.game[u] = v ? { v, t: (icon && thumb) ? Date.now() : Date.now() - DAY + 6e5 } : neg(failed); // incomplete (pending) images retry in 10 min
+      gc.game[u] = v ? { v, t: (icon && thumb) ? Date.now() : Date.now() - DAY + 6e5 } : neg(failed);
       cbs.get(u)?.(v);
     }
     gcSave();
@@ -1614,7 +1692,6 @@ button { touch-action: manipulation; }
     const u = await getUniverse(p); if (!u) return null;
     return getGame(u);
   }
-  // Synchronous cache read: undefined = unknown, {info} = known (info may be null = no game / unavailable)
   function peekGame(it) {
     if (it.universal || (!it.slug && !it.placeId)) return { info: null };
     let p = Number(it.placeId) || 0;
@@ -1645,7 +1722,7 @@ button { touch-action: manipulation; }
     if (g?.name && nm) nm.textContent = g.name;
     let b = ""; for (const u of [g?.thumb, g?.icon, it.gameImg]) if (u && await preload(u)) { b = u; break; }
     const i = g?.icon && await preload(g.icon) ? g.icon : "";
-    if (refs.get(el) !== it || !el.isConnected) return; // element was re-rendered or reused for another script
+    if (refs.get(el) !== it || !el.isConnected) return;
     if (bg && b) { bg.style.setProperty("--gimg", cssUrl(b)); bg.classList.add("on"); }
     const vi = el.querySelector(".vimg");
     if (vi && b) { vi.style.setProperty("--vimg", cssUrl(b)); vi.classList.add("on"); }
@@ -1666,7 +1743,6 @@ button { touch-action: manipulation; }
   }), { rootMargin: "160px" });
   const watch = (el, it) => { refs.set(el, it); io.observe(el); };
 
-  /* ───── Home ───── */
   function rebuildHome() {
     const q = $("homeSearch").value.trim();
     $("homeFilterBar").classList.toggle("show", !!q);
@@ -1688,7 +1764,6 @@ button { touch-action: manipulation; }
     list.querySelectorAll(".script-row[data-h]").forEach(r => { const it = savedScripts[+r.dataset.h]; if (it && (it.slug || it.placeId)) watch(r, it); });
   }
 
-  /* ───── Hub ───── */
   const isSaved = id => id && savedScripts.some(s => s.id === id);
   const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
   const ago = d => { const t = Date.parse(d); if (!t) return ""; const s = (Date.now() - t) / 1000; for (const [n, l] of [[31536000, "y"], [2592000, "mo"], [86400, "d"], [3600, "h"], [60, "m"]]) if (s >= n) return Math.floor(s / n) + l + " ago"; return "just now"; };
@@ -1714,14 +1789,11 @@ button { touch-action: manipulation; }
     return total / toks.length;
   }
 
-  /* Filters map 1:1 to the documented fetch parameters: mode, verified, key, universal, patched,
-     sortBy, order, owner, placeId. */
   const FDEF = [
     { k: "mode", l: "Script type", i: "file", o: [["", "Any"], ["free", "Free"], ["paid", "Paid"]] },
     { k: "sortBy", l: "Sort by", i: "trend", o: [["", "Recently updated"], ["createdAt", "Newest"], ["views", "Most viewed"], ["likeCount", "Most liked"], ["dislikeCount", "Most disliked"]] },
     { k: "order", l: "Order", i: "sliders", o: [["", "Descending"], ["asc", "Ascending"]] }
   ];
-  // On/off switches: off = no filter, on = the value shown
   const FTOG = [
     { k: "verified", on: "1", i: "verified", t: "Verified only", s: "Only scripts verified by ScriptBlox" },
     { k: "key", on: "0", i: "unlock", t: "No key system", s: "Hide scripts that ask for a key" },
@@ -1820,7 +1892,6 @@ button { touch-action: manipulation; }
     const id = ++state.req, ctl = new AbortController(); state.ctl = ctl;
     state.loading = true; state.error = null; rebuildHub();
     const q = $("hubSearch").value.trim(), f = state.f, toks = norm(q).split(" ").filter(Boolean);
-    // /search is only used for plain text queries; owner / placeId are fetch-endpoint filters, so those go to /fetch and the text is matched client-side
     const useSearch = !!q && !f.owner && !f.placeId;
     const get = async (query, page) => {
       const url = new URL(SB + (query ? "/api/script/search" : "/api/script/fetch")), p = url.searchParams;
@@ -1858,7 +1929,6 @@ button { touch-action: manipulation; }
     if (q && !state.error && state.hub.length < 8 && state.next > 0 && state.auto++ < 3) loadHub();
   }
 
-  // infinite scroll: load the next page when the list is near its end (also fills short lists)
   function maybeMore() {
     if (state.loading || state.next <= 0 || state.error || !state.hub.length) return;
     if (!$("page-1").classList.contains("active")) return;
@@ -1868,7 +1938,6 @@ button { touch-action: manipulation; }
   $("hubGrid").parentElement.addEventListener("scroll", maybeMore, { passive: true });
   addEventListener("resize", maybeMore);
 
-  /* ───── Filter sheet ───── */
   let draft = blankF();
   function renderFilter() {
     const grp = d => `<div><div class="f-label">${svg(d.i)}${d.l}</div><div class="f-opts">${d.o.map(([v, l]) => `<button class="chip ${draft[d.k] === v ? "active" : ""}" data-fk="${d.k}" data-fv="${v}">${l}</button>`).join("")}</div></div>`;
@@ -1878,7 +1947,6 @@ button { touch-action: manipulation; }
     $("filterBody").innerHTML = grp(FDEF[0]) + tog + grp(FDEF[1]) + grp(FDEF[2]) + game + txt;
     gameHint();
   }
-  /* Game name → place ID. Roblox search (omni-search, with the older games list as fallback). */
   const gSearchCache = new Map();
   async function searchGames(q) {
     q = q.trim(); if (!q) return [];
@@ -1958,7 +2026,6 @@ button { touch-action: manipulation; }
   $("filterReset").onclick = () => { draft = blankF(); renderFilter(); };
   $("filterApply").onclick = applyFilters;
 
-  /* ───── Modals ───── */
   function openViewer(it, origin) {
     state.viewing = it;
     const card = $("viewerCard"), bg = card.querySelector(":scope > .gbg"), ic = card.querySelector(".gicon");
@@ -1992,7 +2059,6 @@ button { touch-action: manipulation; }
     $("sheetModal").classList.remove("hidden");
   }
 
-  /* ───── Executor ───── */
   const ci = $("codeInput"), hl = $("codeHighlight"), gut = $("lineNumbers");
   let lastLines = 0, raf = 0;
   function syncEditor() {
@@ -2000,11 +2066,11 @@ button { touch-action: manipulation; }
     hl.innerHTML = highlightLua(v, settings.hl) + "\n";
     if (n !== lastLines) { lastLines = n; gut.innerHTML = Array.from({ length: n }, (_, i) => i + 1).join("<br>"); }
     ci.classList.toggle("no-hl", !settings.hl);
+    $("phText").classList.toggle("hidden", !!v);
     hl.scrollTop = ci.scrollTop; hl.scrollLeft = ci.scrollLeft; gut.scrollTop = ci.scrollTop;
   }
   ci.addEventListener("input", () => { if (ci.value.length < 30000) syncEditor(); else { cancelAnimationFrame(raf); raf = requestAnimationFrame(syncEditor); } });
   ci.addEventListener("scroll", () => { hl.scrollTop = ci.scrollTop; hl.scrollLeft = ci.scrollLeft; gut.scrollTop = ci.scrollTop; });
-  // clicking a link inside the editor text opens it
   ci.addEventListener("click", () => {
     if (ci.selectionStart !== ci.selectionEnd) return;
     const pos = ci.selectionStart, re = new RegExp(URLRE.source, "gi"); let m;
@@ -2056,14 +2122,65 @@ button { touch-action: manipulation; }
 
   $("execRunBtn").onclick = () => executeSource(ci.value);
   $("clipExecBtn").onclick = async () => executeSource(await readClip());
-  $("clearExecBtn").onclick = () => { ci.value = ""; syncEditor(); };
+  $("clearExecBtn").onclick = () => { ci.value = ""; syncEditor(); saveTab(); };
   $("importBtn").onclick = () => $("fileInput").click();
   $("fileInput").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
-    ci.value = await f.text(); syncEditor(); toast(`Imported ${f.name}`); e.target.value = "";
+    ci.value = await f.text(); syncEditor(); saveTab(); toast(`Imported ${f.name}`); e.target.value = "";
   };
 
-  /* ───── Wiring ───── */
+  $("phText").addEventListener("click", e => { const u = e.target.dataset.u; if (u) openUrl(u); });
+  let tabs = load("aetheric-exec-tabs", []);
+  if (!Array.isArray(tabs) || !tabs.length) tabs = [{ id: 1, name: "Script 1", code: "" }];
+  tabs.forEach(t => { if (/^-- Website: https:\/\/aethericed\.xyz\/\s*-- Discord: https:\/\/discord\.gg\/aetheric\s*$/.test(t.code)) t.code = ""; });
+  let curTab = load("aetheric-exec-active", tabs[0].id);
+  if (!tabs.some(t => t.id === curTab)) curTab = tabs[0].id;
+  const tabsSave = () => { store("aetheric-exec-tabs", tabs); store("aetheric-exec-active", curTab); cloud.mark("tabs"); };
+  cloud.hooks.scripts = v => { savedScripts = v; rebuildHome(); rebuildHub(); };
+  cloud.hooks.tabs = v => { if (!Array.isArray(v) || !v.length) return; tabs = v; if (!tabs.some(t => t.id === curTab)) curTab = tabs[0].id; syncEditor(); drawTabs(); };
+  function saveTab() { const t = tabs.find(x => x.id === curTab); if (t) { t.code = ci.value; tabsSave(); } }
+  function drawTabs() {
+    $("tabBar").innerHTML = tabs.map(t => `<button class="tab${t.id === curTab ? " active" : ""}" data-t="${t.id}">${esc(t.name)}${t.id === curTab ? `<span class="tab-x" data-r="${t.id}" title="Rename">✎</span>` : ""}${tabs.length > 1 ? `<span class="tab-x" data-x="${t.id}">×</span>` : ""}</button>`).join("") + `<button class="tab-add" id="tabAdd" title="New tab">+</button>`;
+  }
+  function openTab(id) {
+    saveTab(); curTab = id;
+    ci.value = tabs.find(x => x.id === id).code; ci.scrollTop = 0;
+    syncEditor(); drawTabs(); tabsSave();
+  }
+  $("tabBar").addEventListener("click", e => {
+    if (e.target.closest("#tabAdd")) {
+      saveTab();
+      const id = tabs.reduce((m, t) => Math.max(m, t.id), 0) + 1;
+      tabs.push({ id, name: "Script " + id, code: "" }); openTab(id); return;
+    }
+    const rn = e.target.closest("[data-r]");
+    if (rn) { renameTab(+rn.dataset.r); return; }
+    if (e.target.closest("input")) return;
+    const x = e.target.closest("[data-x]");
+    if (x) {
+      const id = +x.dataset.x, i = tabs.findIndex(t => t.id === id);
+      tabs.splice(i, 1);
+      if (curTab === id) { curTab = tabs[Math.max(0, i - 1)].id; ci.value = tabs.find(t => t.id === curTab).code; syncEditor(); }
+      drawTabs(); tabsSave(); return;
+    }
+    const b = e.target.closest("[data-t]");
+    if (b && +b.dataset.t !== curTab) openTab(+b.dataset.t);
+  });
+  function renameTab(id) {
+    const t = tabs.find(x => x.id === id), b = document.querySelector(`#tabBar [data-t="${id}"]`); if (!b) return;
+    b.innerHTML = `<input class="tab-in" maxlength="24" value="${attr(t.name)}">`;
+    const i = b.firstChild; i.focus(); i.select();
+    let done = false;
+    const end = ok => { if (done) return; done = true; const n = i.value.trim(); if (ok && n) t.name = n; drawTabs(); tabsSave(); };
+    i.onkeydown = e => { if (e.key === "Enter") end(true); else if (e.key === "Escape") end(false); e.stopPropagation(); };
+    i.onblur = () => end(true);
+    i.onclick = e => e.stopPropagation();
+  }
+  $("tabBar").addEventListener("dblclick", e => { const b = e.target.closest("[data-t]"); if (b && !e.target.closest("input")) renameTab(+b.dataset.t); });
+  let tabT; ci.addEventListener("input", () => { clearTimeout(tabT); tabT = setTimeout(saveTab, 300); });
+  window.addEventListener("pagehide", saveTab);
+  ci.value = tabs.find(t => t.id === curTab).code; syncEditor(); drawTabs();
+
   document.querySelectorAll(".nav-btn[data-page]").forEach(b => b.onclick = () => selectPage(+b.dataset.page));
   $("backBtn").onclick = () => { state.exited = true; layout(); };
 
@@ -2104,7 +2221,6 @@ button { touch-action: manipulation; }
   $("copyLogsBtn").onclick = () => copyText(logs[state.logTab].join("\n"), "Logs copied");
   $("clearLogsBtn").onclick = () => { logs[state.logTab] = []; refreshLogs(); };
 
-  /* ───── Settings ───── */
   ["stars", "compact", "hl", "swipe", "logo", "logoClick", "antiAfk", "bgKeepAlive"].forEach(k => {
     const el = $("sw-" + k); el.checked = !!settings[k];
     el.onchange = () => {
@@ -2131,7 +2247,6 @@ button { touch-action: manipulation; }
     };
   });
 
-  /* ───── Floating button (drag + tap) ───── */
   const fl = $("floatingLogo");
   const pos = load("aetheric-logo-pos", { x: 16, y: 120 });
   const place = () => {
@@ -2175,9 +2290,8 @@ button { touch-action: manipulation; }
     ebDrag = null;
   });
 
-  /* ───── Swipe / drag to hide & pull to open ───── */
   let t0 = null;
-  document.addEventListener("touchstart", e => { t0 = e.target.closest(".editor-box,.modal-overlay,.chips-row,.exec-toolbar") ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+  document.addEventListener("touchstart", e => { t0 = e.target.closest(".editor-box,.modal-overlay,.chips-row,.exec-toolbar,.tab-bar") ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
   document.addEventListener("touchend", e => {
     if (!t0 || !settings.swipe) return;
     const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
@@ -2193,7 +2307,6 @@ button { touch-action: manipulation; }
   }, { passive: true });
   addEventListener("resize", () => { layout(); place(); });
 
-  /* ───── Icons on buttons + settings rows (clean, no container) ───── */
   const addIc = (el, n) => el && el.insertAdjacentHTML("afterbegin", svg(n));
   addIc($("sheetCancel"), "x"); addIc($("sheetSave"), "check"); addIc($("viewerClose"), "x"); addIc($("viewerSave"), "bookmark"); addIc($("viewerRun"), "play");
   addIc($("filterReset"), "refresh"); addIc($("filterApply"), "check");
@@ -2205,7 +2318,6 @@ button { touch-action: manipulation; }
     l.className = "set-left"; l.innerHTML = `<div class="set-ic">${svg(ic)}</div>`; l.appendChild(w);
   }
 
-  /* ───── Mobile keyboard: tap outside / switch tabs / press buttons closes it ───── */
   const isField = el => !!el?.closest?.("input,textarea");
   const dismiss = e => { const a = document.activeElement; if (a && isField(a) && !isField(e.target)) a.blur(); };
   document.addEventListener("pointerdown", dismiss, true);
@@ -2226,11 +2338,11 @@ button { touch-action: manipulation; }
   const origSelect = selectPage;
   $("backBtn").onclick = () => { state.exited = true; origLayout(); syncVisibility(); };
 
-  /* ───── Boot & Auth ───── */
   rebuildChips(); rebuildHome(); rebuildHub(); syncEditor(); place(); origLayout();
   appendLog("Welcome to Aetheric"); appendLog("System: Connected and ready");
 
   const revealApp = () => {
+    cloud.pull();
     $("loader").classList.add("hidden");
     $("app").style.opacity = "1";
     syncVisibility();

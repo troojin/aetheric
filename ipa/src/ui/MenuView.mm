@@ -388,6 +388,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 @property (nonatomic, strong) UIView *sheetCard;
 @property (nonatomic, strong) UITextField *sheetNameField;
 @property (nonatomic, strong) UITextView *sheetCodeView;
+@property (nonatomic, strong) UISwitch *sheetAutoExecSwitch;
 
 @property (nonatomic, strong) UIView *viewerModal;
 @property (nonatomic, strong) UIView *viewerCard;
@@ -514,6 +515,114 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 
 - (void)persistSavedScripts {
     [[NSUserDefaults standardUserDefaults] setObject:self.savedScripts forKey:@"aetheric-menu-scripts"];
+    [self cloudMarkDirty];
+}
+
+- (NSString *)cloudToken {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:@"aetheric-auth-token"];
+}
+
+- (void)cloudRequest:(NSString *)method path:(NSString *)path body:(NSDictionary *)body done:(void (^)(NSDictionary *))done {
+    NSString *token = [self cloudToken];
+    if (token.length == 0) {
+        done(nil);
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[@"https://api.aethericed.xyz" stringByAppendingString:path]]];
+    req.HTTPMethod = method;
+    req.timeoutInterval = 15.0;
+    [req setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
+    if (body) {
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    }
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSDictionary *obj = nil;
+        if ([(NSHTTPURLResponse *)resp statusCode] == 200 && data.length > 0) {
+            id j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([j isKindOfClass:[NSDictionary class]]) obj = j;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(obj); });
+    }] resume];
+}
+
+- (void)cloudPush {
+    NSDictionary *body = @{@"value": self.savedScripts ?: @[]};
+    if (![NSJSONSerialization isValidJSONObject:body]) return;
+    [self cloudRequest:@"PUT" path:@"/sync/scripts" body:body done:^(NSDictionary *r) {
+        NSString *at = r[@"updated_at"];
+        if (![at isKindOfClass:[NSString class]]) return;
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setBool:NO forKey:@"aetheric-sync-dirty-scripts"];
+        [ud setObject:at forKey:@"aetheric-sync-at-scripts"];
+    }];
+}
+
+- (void)cloudMarkDirty {
+    if ([self cloudToken].length == 0) return;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"aetheric-sync-dirty-scripts"];
+    static NSInteger ticket = 0;
+    NSInteger n = ++ticket;
+    NSString *t0 = [self cloudToken];
+    __weak ModMenuViewController *w = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (w && n == ticket && [[w cloudToken] isEqualToString:t0]) [w cloudPush];
+    });
+}
+
+- (void)cloudPull {
+    if ([self cloudToken].length == 0) return;
+    __weak ModMenuViewController *w = self;
+    [self cloudRequest:@"GET" path:@"/sync" body:nil done:^(NSDictionary *r) {
+        ModMenuViewController *s = w;
+        NSDictionary *items = [r[@"items"] isKindOfClass:[NSDictionary class]] ? r[@"items"] : nil;
+        if (!s || !items) return;
+        NSDictionary *item = [items[@"scripts"] isKindOfClass:[NSDictionary class]] ? items[@"scripts"] : nil;
+        NSArray *remote = [item[@"value"] isKindOfClass:[NSArray class]] ? item[@"value"] : nil;
+        NSString *at = [item[@"updated_at"] isKindOfClass:[NSString class]] ? item[@"updated_at"] : @"";
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSString *uid = [r[@"user_id"] isKindOfClass:[NSString class]] ? r[@"user_id"] : @"";
+        NSString *prev = [ud stringForKey:@"aetheric-sync-user"] ?: @"";
+        if (uid.length > 0) [ud setObject:uid forKey:@"aetheric-sync-user"];
+        if (prev.length > 0 && uid.length > 0 && ![prev isEqualToString:uid]) {
+            [s.savedScripts removeAllObjects];
+            [ud setObject:s.savedScripts forKey:@"aetheric-menu-scripts"];
+            [ud removeObjectForKey:@"aetheric-sync-at-scripts"];
+            [ud setBool:NO forKey:@"aetheric-sync-dirty-scripts"];
+        }
+        NSString *seen = [ud stringForKey:@"aetheric-sync-at-scripts"] ?: @"";
+        BOOL dirty = [ud boolForKey:@"aetheric-sync-dirty-scripts"] || (seen.length == 0 && s.savedScripts.count > 0);
+        if (!remote) {
+            if (s.savedScripts.count > 0) [s cloudPush];
+            return;
+        }
+        if (dirty) {
+            if (![at isEqualToString:seen]) {
+                NSString *(^key)(NSDictionary *) = ^NSString *(NSDictionary *x) {
+                    NSString *i = [x[@"id"] isKindOfClass:[NSString class]] ? x[@"id"] : @"";
+                    return i.length > 0 ? i : [NSString stringWithFormat:@"%@\n%@", x[@"name"], x[@"code"]];
+                };
+                NSMutableSet *have = [NSMutableSet set];
+                for (NSDictionary *x in s.savedScripts) [have addObject:key(x)];
+                for (id x in remote) {
+                    if ([x isKindOfClass:[NSDictionary class]] && ![have containsObject:key(x)]) [s.savedScripts addObject:[x mutableCopy]];
+                }
+                [ud setObject:s.savedScripts forKey:@"aetheric-menu-scripts"];
+                [s rebuildHomeList];
+                [s rebuildHubGrid];
+            }
+            [s cloudPush];
+        } else if (![at isEqualToString:seen]) {
+            s.savedScripts = [NSMutableArray array];
+            for (id x in remote) {
+                if ([x isKindOfClass:[NSDictionary class]]) [s.savedScripts addObject:[x mutableCopy]];
+            }
+            [ud setObject:s.savedScripts forKey:@"aetheric-menu-scripts"];
+            [ud setObject:at forKey:@"aetheric-sync-at-scripts"];
+            [s rebuildHomeList];
+            [s rebuildHubGrid];
+        }
+    }];
 }
 
 - (UIImage *)sfSymbol:(NSString *)name size:(CGFloat)pt {
@@ -1476,6 +1585,41 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     self.sheetCodeView = sCode;
     [sBox addSubview:sCode];
 
+    UIView *autoRow = [[UIView alloc] init];
+    autoRow.backgroundColor = ovrPanelBg();
+    autoRow.layer.cornerRadius = 10;
+    autoRow.layer.borderWidth = 1.0;
+    autoRow.layer.borderColor = ovrBorderColor().CGColor;
+    autoRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [sBox addSubview:autoRow];
+
+    UILabel *autoTitle = [[UILabel alloc] init];
+    autoTitle.text = @"Auto-execute";
+    autoTitle.textColor = ovrWhiteColor();
+    autoTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    UILabel *autoSub = [[UILabel alloc] init];
+    autoSub.text = @"Run automatically when joining a game";
+    autoSub.textColor = ovrGrayColor();
+    autoSub.font = [UIFont systemFontOfSize:11];
+    UIStackView *autoText = [[UIStackView alloc] initWithArrangedSubviews:@[autoTitle, autoSub]];
+    autoText.axis = UILayoutConstraintAxisVertical;
+    autoText.spacing = 1;
+    autoText.translatesAutoresizingMaskIntoConstraints = NO;
+    [autoRow addSubview:autoText];
+
+    UISwitch *autoSw = [[UISwitch alloc] init];
+    autoSw.onTintColor = [UIColor colorWithRed:0.36 green:0.88 blue:0.56 alpha:1.0];
+    autoSw.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sheetAutoExecSwitch = autoSw;
+    [autoRow addSubview:autoSw];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [autoText.leadingAnchor constraintEqualToAnchor:autoRow.leadingAnchor constant:12],
+        [autoText.centerYAnchor constraintEqualToAnchor:autoRow.centerYAnchor],
+        [autoSw.trailingAnchor constraintEqualToAnchor:autoRow.trailingAnchor constant:-12],
+        [autoSw.centerYAnchor constraintEqualToAnchor:autoRow.centerYAnchor]
+    ]];
+
     UIButton *sCancel = [UIButton buttonWithType:UIButtonTypeSystem];
     sCancel.backgroundColor = ovrTileBg();
     sCancel.layer.cornerRadius = 14;
@@ -1512,7 +1656,11 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
         [sCode.topAnchor constraintEqualToAnchor:sName.bottomAnchor constant:10],
         [sCode.leadingAnchor constraintEqualToAnchor:sBox.leadingAnchor constant:16],
         [sCode.trailingAnchor constraintEqualToAnchor:sBox.trailingAnchor constant:-16],
-        [sBtns.topAnchor constraintEqualToAnchor:sCode.bottomAnchor constant:10],
+        [autoRow.topAnchor constraintEqualToAnchor:sCode.bottomAnchor constant:10],
+        [autoRow.leadingAnchor constraintEqualToAnchor:sBox.leadingAnchor constant:16],
+        [autoRow.trailingAnchor constraintEqualToAnchor:sBox.trailingAnchor constant:-16],
+        [autoRow.heightAnchor constraintEqualToConstant:48],
+        [sBtns.topAnchor constraintEqualToAnchor:autoRow.bottomAnchor constant:10],
         [sBtns.leadingAnchor constraintEqualToAnchor:sBox.leadingAnchor constant:16],
         [sBtns.trailingAnchor constraintEqualToAnchor:sBox.trailingAnchor constant:-16],
         [sBtns.bottomAnchor constraintEqualToAnchor:sBox.bottomAnchor constant:-16],
@@ -2115,6 +2263,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 }
 
 - (void)finishAuthAndRevealMenu {
+    [self cloudPull];
     [UIView animateWithDuration:0.35 animations:^{
         self.loaderView.alpha = 0;
         self.loaderCard.transform = CGAffineTransformMakeScale(0.95, 0.95);
@@ -2562,6 +2711,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 - (void)clearDataTapped {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud removeObjectForKey:@"aetheric-menu-scripts"];
+    [ud removeObjectForKey:@"aetheric-sync-at-scripts"];
+    [ud setBool:NO forKey:@"aetheric-sync-dirty-scripts"];
     [ud removeObjectForKey:@"aetheric-menu-settings"];
     [ud removeObjectForKey:@"aetheric-logo-pos"];
     [self.savedScripts removeAllObjects];
@@ -2570,7 +2721,8 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [self rebuildHomeList];
     [self rebuildHubGrid];
     [self renderStateAnimated:YES];
-    [self showToast:@"Cleared saved data"];
+    [self cloudPull];
+    [self showToast:@"Cleared saved data (cloud scripts kept)"];
 }
 
 - (void)logoutTapped {
@@ -2886,16 +3038,31 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
 
         NSUInteger lineCount = [[(it[@"code"] ?: @"") componentsSeparatedByString:@"\n"] count];
         NSString *gname = [it[@"game"] isKindOfClass:[NSString class]] ? it[@"game"] : @"";
+        BOOL isAuto = [it[@"autoExec"] boolValue];
         UILabel *subLbl = [[UILabel alloc] init];
-        subLbl.text = gname.length > 0
+        NSString *baseSub = gname.length > 0
             ? [NSString stringWithFormat:@"%@ · %lu lines", gname, (unsigned long)lineCount]
             : [NSString stringWithFormat:@"%lu lines", (unsigned long)lineCount];
-        subLbl.textColor = ovrGrayColor();
+        subLbl.text = isAuto ? [NSString stringWithFormat:@"%@ · Auto-execute", baseSub] : baseSub;
+        subLbl.textColor = isAuto ? [UIColor colorWithRed:0.36 green:0.88 blue:0.56 alpha:1.0] : ovrGrayColor();
         subLbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
 
         UIStackView *infoStack = [[UIStackView alloc] initWithArrangedSubviews:@[nameLbl, subLbl]];
         infoStack.axis = UILayoutConstraintAxisVertical;
         infoStack.spacing = 2;
+
+        UIButton *autoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        autoBtn.tag = idx;
+        autoBtn.layer.cornerRadius = 10;
+        autoBtn.layer.borderWidth = 1.0;
+        autoBtn.layer.borderColor = (isAuto ? [UIColor colorWithRed:0.36 green:0.88 blue:0.56 alpha:1.0] : ovrBorderColor()).CGColor;
+        autoBtn.backgroundColor = isAuto ? [UIColor colorWithRed:0.36 green:0.88 blue:0.56 alpha:1.0] : ovrTileBg();
+        [autoBtn setTitle:@"Auto" forState:UIControlStateNormal];
+        [autoBtn setTitleColor:(isAuto ? [UIColor blackColor] : ovrGrayColor()) forState:UIControlStateNormal];
+        autoBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        autoBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
+        [autoBtn.heightAnchor constraintEqualToConstant:34].active = YES;
+        [autoBtn addTarget:self action:@selector(toggleSavedAutoExec:) forControlEvents:UIControlEventTouchUpInside];
 
         UIButton *playBtn = [self makeIconBtn:@"play.fill" color:[UIColor whiteColor] bg:ovrTileBg() size:38];
         playBtn.tag = idx;
@@ -2905,7 +3072,7 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
         delBtn.tag = idx;
         [delBtn addTarget:self action:@selector(deleteSavedScript:) forControlEvents:UIControlEventTouchUpInside];
 
-        UIStackView *hStack = [[UIStackView alloc] initWithArrangedSubviews:@[icWrap, infoStack, playBtn, delBtn]];
+        UIStackView *hStack = [[UIStackView alloc] initWithArrangedSubviews:@[icWrap, infoStack, autoBtn, playBtn, delBtn]];
         hStack.spacing = 10;
         hStack.alignment = UIStackViewAlignmentCenter;
         hStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2917,6 +3084,17 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
             [hStack.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-10]
         ]];
         [self.homeListStack addArrangedSubview:row];
+    }
+}
+
+- (void)toggleSavedAutoExec:(UIButton *)sender {
+    if (sender.tag >= 0 && sender.tag < (NSInteger)self.savedScripts.count) {
+        NSMutableDictionary *item = self.savedScripts[sender.tag];
+        BOOL next = ![item[@"autoExec"] boolValue];
+        item[@"autoExec"] = @(next);
+        [self persistSavedScripts];
+        [self rebuildHomeList];
+        [self showToast:(next ? @"Auto-execute enabled" : @"Auto-execute disabled")];
     }
 }
 
@@ -2939,6 +3117,7 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
 - (void)openNewScriptSheet {
     self.sheetNameField.text = @"";
     self.sheetCodeView.text = @"";
+    self.sheetAutoExecSwitch.on = NO;
     self.sheetModal.hidden = NO;
     self.sheetModal.alpha = 0;
     self.sheetCard.transform = CGAffineTransformMakeScale(0.92, 0.92);
@@ -2968,12 +3147,13 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
         [self showToast:@"Script is empty"];
         return;
     }
-    [self.savedScripts insertObject:[@{@"id": @"", @"name": name, @"code": code} mutableCopy] atIndex:0];
+    BOOL autoExec = self.sheetAutoExecSwitch.isOn;
+    [self.savedScripts insertObject:[@{@"id": @"", @"name": name, @"code": code, @"autoExec": @(autoExec)} mutableCopy] atIndex:0];
     [self persistSavedScripts];
     [self rebuildHomeList];
     [self rebuildHubGrid];
     [self closeSheet];
-    [self showToast:@"Saved to Home"];
+    [self showToast:(autoExec ? @"Saved (Auto-execute)" : @"Saved to Home")];
 }
 
 - (void)openFilterModal {
@@ -3712,6 +3892,21 @@ static UIColor *ovrLogColorForLine(NSString *line, BOOL isRoblox) {
     return YES;
 }
 
+static BOOL _savedAutoexecRan = NO;
+
+- (void)runSavedAutoexecIfNeeded {
+    if (_savedAutoexecRan) return;
+    _savedAutoexecRan = YES;
+    for (NSDictionary *it in self.savedScripts) {
+        if ([it[@"autoExec"] boolValue]) {
+            NSString *code = it[@"code"];
+            if (code.length > 0) {
+                [self executeSource:code];
+            }
+        }
+    }
+}
+
 @end
 
 @implementation ModMenuManager
@@ -3739,6 +3934,13 @@ static void (^_onRunHandler)(NSString *) = nil;
 
 + (void)appendLog:(NSString *)message fullDetail:(nullable NSString *)fullDetail {
     if (!message.length) return;
+    if ([message isEqualToString:@"System: Left game session"]) {
+        _savedAutoexecRan = NO;
+    } else if ([message isEqualToString:@"Connected to Roblox VM"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (_menuVC) [_menuVC runSavedAutoexecIfNeeded];
+        });
+    }
     NSString *ts = ovrTimestampString();
     NSString *line = [NSString stringWithFormat:@"[%@] %@", ts, message];
     NSString *fullLine = (fullDetail.length > 0)

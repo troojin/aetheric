@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)recordLog:(NSString *)line;
 + (void)setRobloxAccount:(nullable NSString *)username displayName:(nullable NSString *)displayName userId:(int64_t)userId;
 + (void)presentPendingCrashAlertIfNeeded;
++ (void)reportExecError:(NSString *)kind message:(NSString *)message;
 
 @end
 

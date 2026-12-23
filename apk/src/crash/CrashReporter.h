@@ -22,5 +22,8 @@ void setDiscordAccount(const std::string &username, const std::string &displayNa
 void recordExternalCrash(const std::string &report);
 std::string consumePendingCrashReport();
 bool sendCrashReportToWebhook(const std::string &reportText, std::string *errorOut = nullptr);
+void autoSendCrashReport(const std::string &report);
+void flushUnsentReports();
+void reportExecError(const std::string &kind, const std::string &message);
 
 }

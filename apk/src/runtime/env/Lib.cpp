@@ -4,15 +4,26 @@
 #include "network/Networking.h"
 #include "ui/MenuView.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <fcntl.h>
+#include <math.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <regex>
 #include <string>
 #include <unordered_map>
@@ -93,7 +104,7 @@ void randomBytes(uint8_t *dst, size_t n) {
     }
 }
 
-void sha256Raw(const uint8_t *data, size_t len, uint8_t out[32]) {
+void sha256Raw(const uint8_t *data, size_t len, uint8_t out[32], bool is224 = false) {
     static const uint32_t K[64] = {
         0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
         0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -105,6 +116,10 @@ void sha256Raw(const uint8_t *data, size_t len, uint8_t out[32]) {
         0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
     };
     uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    if (is224) {
+        const uint32_t iv[8] = {0xc1059ed8,0x367cd507,0x3070dd17,0xf70e5939,0xffc00b31,0x68581511,0x64f98fa7,0xbefa4fa4};
+        memcpy(h, iv, sizeof(h));
+    }
     size_t padded = ((len + 9 + 63) / 64) * 64;
     std::vector<uint8_t> msg(padded, 0);
     if (len > 0) memcpy(msg.data(), data, len);
@@ -209,6 +224,154 @@ void sha512Raw(const uint8_t *data, size_t len, uint8_t out[64], bool is384) {
             out[i*8 + b] = static_cast<uint8_t>((h[i] >> ((7 - b) * 8)) & 0xff);
         }
     }
+}
+
+void sha1Raw(const uint8_t *data, size_t len, uint8_t out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    size_t padded = ((len + 9 + 63) / 64) * 64;
+    std::vector<uint8_t> msg(padded, 0);
+    if (len > 0) memcpy(msg.data(), data, len);
+    msg[len] = 0x80;
+    uint64_t bits = static_cast<uint64_t>(len) * 8ULL;
+    for (int i = 0; i < 8; i++) msg[padded - 1 - i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xff);
+    auto rotl = [](uint32_t x, int n) { return (x << n) | (x >> (32 - n)); };
+    for (size_t c = 0; c < padded; c += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) {
+            w[i] = (uint32_t(msg[c + i * 4]) << 24) | (uint32_t(msg[c + i * 4 + 1]) << 16) |
+                   (uint32_t(msg[c + i * 4 + 2]) << 8) | uint32_t(msg[c + i * 4 + 3]);
+        }
+        for (int i = 16; i < 80; i++) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h[0], b = h[1], cc = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & cc) | ((~b) & d); k = 0x5A827999; }
+            else if (i < 40) { f = b ^ cc ^ d; k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (b & cc) | (b & d) | (cc & d); k = 0x8F1BBCDC; }
+            else { f = b ^ cc ^ d; k = 0xCA62C1D6; }
+            uint32_t t = rotl(a, 5) + f + e + k + w[i];
+            e = d; d = cc; cc = rotl(b, 30); b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += cc; h[3] += d; h[4] += e;
+    }
+    for (int i = 0; i < 5; i++) {
+        out[i * 4] = uint8_t(h[i] >> 24); out[i * 4 + 1] = uint8_t(h[i] >> 16);
+        out[i * 4 + 2] = uint8_t(h[i] >> 8); out[i * 4 + 3] = uint8_t(h[i]);
+    }
+}
+
+void md5Raw(const uint8_t *data, size_t len, uint8_t out[16]) {
+    static const int S[64] = {
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    };
+    uint32_t K[64];
+    for (int i = 0; i < 64; i++) K[i] = static_cast<uint32_t>(fabs(sin(static_cast<double>(i + 1))) * 4294967296.0);
+    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    size_t padded = ((len + 9 + 63) / 64) * 64;
+    std::vector<uint8_t> msg(padded, 0);
+    if (len > 0) memcpy(msg.data(), data, len);
+    msg[len] = 0x80;
+    uint64_t bits = static_cast<uint64_t>(len) * 8ULL;
+    for (int i = 0; i < 8; i++) msg[padded - 8 + i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xff);
+    for (size_t c = 0; c < padded; c += 64) {
+        uint32_t m[16];
+        for (int i = 0; i < 16; i++) {
+            m[i] = uint32_t(msg[c + i * 4]) | (uint32_t(msg[c + i * 4 + 1]) << 8) |
+                   (uint32_t(msg[c + i * 4 + 2]) << 16) | (uint32_t(msg[c + i * 4 + 3]) << 24);
+        }
+        uint32_t a = h[0], b = h[1], cc = h[2], d = h[3];
+        for (int i = 0; i < 64; i++) {
+            uint32_t f;
+            int g;
+            if (i < 16) { f = (b & cc) | ((~b) & d); g = i; }
+            else if (i < 32) { f = (d & b) | ((~d) & cc); g = (5 * i + 1) % 16; }
+            else if (i < 48) { f = b ^ cc ^ d; g = (3 * i + 5) % 16; }
+            else { f = cc ^ (b | (~d)); g = (7 * i) % 16; }
+            uint32_t t = d;
+            d = cc;
+            cc = b;
+            uint32_t x = a + f + K[i] + m[g];
+            b = b + ((x << S[i]) | (x >> (32 - S[i])));
+            a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += cc; h[3] += d;
+    }
+    for (int i = 0; i < 4; i++) {
+        out[i * 4] = uint8_t(h[i]); out[i * 4 + 1] = uint8_t(h[i] >> 8);
+        out[i * 4 + 2] = uint8_t(h[i] >> 16); out[i * 4 + 3] = uint8_t(h[i] >> 24);
+    }
+}
+
+void keccakF(uint64_t st[25]) {
+    static const uint64_t RC[24] = {
+        0x0000000000000001ULL,0x0000000000008082ULL,0x800000000000808aULL,0x8000000080008000ULL,
+        0x000000000000808bULL,0x0000000080000001ULL,0x8000000080008081ULL,0x8000000000008009ULL,
+        0x000000000000008aULL,0x0000000000000088ULL,0x0000000080008009ULL,0x000000008000000aULL,
+        0x000000008000808bULL,0x800000000000008bULL,0x8000000000008089ULL,0x8000000000008003ULL,
+        0x8000000000008002ULL,0x8000000000000080ULL,0x000000000000800aULL,0x800000008000000aULL,
+        0x8000000080008081ULL,0x8000000000008080ULL,0x0000000080000001ULL,0x8000000080008008ULL
+    };
+    static const int rotc[24] = {1,3,6,10,15,21,28,36,45,55,2,14,27,41,56,8,25,43,62,18,39,61,20,44};
+    static const int piln[24] = {10,7,11,17,18,3,5,16,8,21,24,4,15,23,19,13,12,2,20,14,22,9,6,1};
+    auto rotl = [](uint64_t x, int n) { return (x << n) | (x >> (64 - n)); };
+    for (int r = 0; r < 24; r++) {
+        uint64_t bc[5];
+        for (int i = 0; i < 5; i++) bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+        for (int i = 0; i < 5; i++) {
+            uint64_t t = bc[(i + 4) % 5] ^ rotl(bc[(i + 1) % 5], 1);
+            for (int j = 0; j < 25; j += 5) st[j + i] ^= t;
+        }
+        uint64_t t = st[1];
+        for (int i = 0; i < 24; i++) {
+            int j = piln[i];
+            uint64_t tmp = st[j];
+            st[j] = rotl(t, rotc[i]);
+            t = tmp;
+        }
+        for (int j = 0; j < 25; j += 5) {
+            for (int i = 0; i < 5; i++) bc[i] = st[j + i];
+            for (int i = 0; i < 5; i++) st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+        }
+        st[0] ^= RC[r];
+    }
+}
+
+void sha3Raw(const uint8_t *data, size_t len, uint8_t *out, size_t outLen) {
+    size_t rate = 200 - 2 * outLen;
+    uint64_t st[25] = {0};
+    std::vector<uint8_t> msg(data, data + len);
+    msg.push_back(0x06);
+    while (msg.size() % rate != 0) msg.push_back(0);
+    msg.back() |= 0x80;
+    for (size_t off = 0; off < msg.size(); off += rate) {
+        for (size_t i = 0; i < rate / 8; i++) {
+            uint64_t v = 0;
+            for (int b = 0; b < 8; b++) v |= uint64_t(msg[off + i * 8 + b]) << (b * 8);
+            st[i] ^= v;
+        }
+        keccakF(st);
+    }
+    for (size_t i = 0; i < outLen; i++) out[i] = static_cast<uint8_t>((st[i / 8] >> ((i % 8) * 8)) & 0xff);
+}
+
+size_t digestOf(const std::string &algo, const uint8_t *data, size_t len, uint8_t out[64], size_t *block) {
+    size_t b = 64;
+    size_t n = 0;
+    if (algo == "sha256") { sha256Raw(data, len, out); n = 32; }
+    else if (algo == "sha224") { sha256Raw(data, len, out, true); n = 28; }
+    else if (algo == "sha1") { sha1Raw(data, len, out); n = 20; }
+    else if (algo == "md5") { md5Raw(data, len, out); n = 16; }
+    else if (algo == "sha384") { sha512Raw(data, len, out, true); n = 48; b = 128; }
+    else if (algo == "sha512") { sha512Raw(data, len, out, false); n = 64; b = 128; }
+    else if (algo == "sha3224") { sha3Raw(data, len, out, 28); n = 28; b = 144; }
+    else if (algo == "sha3256") { sha3Raw(data, len, out, 32); n = 32; b = 136; }
+    else if (algo == "sha3384") { sha3Raw(data, len, out, 48); n = 48; b = 104; }
+    else if (algo == "sha3512") { sha3Raw(data, len, out, 64); n = 64; b = 72; }
+    if (block) *block = b;
+    return n;
 }
 
 void hmacSha256(const uint8_t *key, size_t keyLen, const uint8_t *data, size_t dataLen, uint8_t out[32]) {
@@ -608,19 +771,8 @@ int l_crypt_hash(lua_State *L) {
     if (!data) return envRaiseError(L, "expected string");
     std::string algo = normalizeAlgo(algoRaw);
     uint8_t digest[64];
-    size_t dlen = 32;
-    if (algo == "sha256") {
-        sha256Raw(reinterpret_cast<const uint8_t *>(data), len, digest);
-        dlen = 32;
-    } else if (algo == "sha384") {
-        sha512Raw(reinterpret_cast<const uint8_t *>(data), len, digest, true);
-        dlen = 48;
-    } else if (algo == "sha512") {
-        sha512Raw(reinterpret_cast<const uint8_t *>(data), len, digest, false);
-        dlen = 64;
-    } else {
-        return envRaiseError(L, "unsupported hash algorithm");
-    }
+    size_t dlen = digestOf(algo, reinterpret_cast<const uint8_t *>(data), len, digest, nullptr);
+    if (!dlen) return envRaiseError(L, "unsupported hash algorithm");
     std::string hex = bytesToHex(digest, dlen);
     gEnvLua.pushlstring(L, hex.data(), hex.size());
     return 1;
@@ -630,10 +782,27 @@ int l_crypt_hmac(lua_State *L) {
     size_t keyLen = 0, dataLen = 0;
     const char *key = gEnvLua.tolstring(L, 1, &keyLen);
     const char *data = gEnvLua.tolstring(L, 2, &dataLen);
-    if (!key || !data) return envRaiseError(L, "crypt.hmac expects (key, data)");
-    uint8_t digest[32];
-    hmacSha256(reinterpret_cast<const uint8_t *>(key), keyLen, reinterpret_cast<const uint8_t *>(data), dataLen, digest);
-    std::string out = base64EncodeBytes(digest, 32);
+    const char *algoRaw = gEnvLua.gettop(L) >= 3 ? gEnvLua.tolstring(L, 3, nullptr) : "sha256";
+    if (!key || !data) return envRaiseError(L, "crypt.hmac expects (key, data, algorithm?)");
+    std::string algo = normalizeAlgo(algoRaw);
+    uint8_t probe[64];
+    size_t block = 64;
+    size_t dlen = digestOf(algo, nullptr, 0, probe, &block);
+    if (!dlen) return envRaiseError(L, "unsupported hmac algorithm");
+    std::vector<uint8_t> k(block, 0);
+    if (keyLen > block) digestOf(algo, reinterpret_cast<const uint8_t *>(key), keyLen, k.data(), nullptr);
+    else if (keyLen > 0) memcpy(k.data(), key, keyLen);
+    std::vector<uint8_t> inner(block + dataLen);
+    for (size_t i = 0; i < block; i++) inner[i] = k[i] ^ 0x36;
+    if (dataLen > 0) memcpy(inner.data() + block, data, dataLen);
+    uint8_t ih[64];
+    digestOf(algo, inner.data(), inner.size(), ih, nullptr);
+    std::vector<uint8_t> outer(block + dlen);
+    for (size_t i = 0; i < block; i++) outer[i] = k[i] ^ 0x5c;
+    memcpy(outer.data() + block, ih, dlen);
+    uint8_t res[64];
+    digestOf(algo, outer.data(), outer.size(), res, nullptr);
+    std::string out = base64EncodeBytes(res, dlen);
     gEnvLua.pushlstring(L, out.data(), out.size());
     return 1;
 }
@@ -808,6 +977,563 @@ int l_getcustomasset(lua_State *L) {
     return 1;
 }
 
+int l_dofile(lua_State *L) {
+    gEnvLua.pushvalue(L, 1);
+    gEnvLua.insert(L, 1);
+    int nres = l_loadfile(L);
+    if (nres == 2 && gEnvLua.type(L, -2) == AETHERIC_LUA_TNIL) {
+        const char *msg = gEnvLua.tolstring(L, -1, nullptr);
+        return envRaiseError(L, msg ? msg : "dofile compile error");
+    }
+    if (gEnvLua.getref && gGenvRef != 0) {
+        gEnvLua.getref(L, gGenvRef);
+        gEnvLua.setfenv(L, -2);
+    }
+    gEnvLua.call(L, 0, AETHERIC_LUA_MULTRET);
+    return gEnvLua.gettop(L);
+}
+
+std::string regexPattern(lua_State *L, int idx) {
+    gEnvLua.getfield(L, idx, "__pattern");
+    size_t n = 0;
+    const char *s = gEnvLua.tolstring(L, -1, &n);
+    std::string out = s ? std::string(s, n) : "";
+    gEnvLua.settop(L, -2);
+    return out;
+}
+
+int l_regex_escape(lua_State *L) {
+    size_t n = 0;
+    const char *s = gEnvLua.tolstring(L, 1, &n);
+    if (!s) return envRaiseError(L, "expected string");
+    std::string out;
+    for (size_t i = 0; i < n; i++) {
+        if (strchr("\\^$.|?*+()[]{}-/", s[i])) out.push_back('\\');
+        out.push_back(s[i]);
+    }
+    gEnvLua.pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int l_regex_match(lua_State *L) {
+    size_t n = 0;
+    const char *s = gEnvLua.tolstring(L, 2, &n);
+    if (!s) {
+        gEnvLua.pushnil(L);
+        return 1;
+    }
+    try {
+        std::regex rx(regexPattern(L, 1));
+        std::string in(s, n);
+        std::smatch m;
+        if (!std::regex_search(in, m, rx)) {
+            gEnvLua.pushnil(L);
+            return 1;
+        }
+        std::string r = m.str(0);
+        gEnvLua.pushlstring(L, r.data(), r.size());
+    } catch (...) {
+        gEnvLua.pushnil(L);
+    }
+    return 1;
+}
+
+int l_regex_matchmany(lua_State *L) {
+    size_t n = 0;
+    const char *s = gEnvLua.tolstring(L, 2, &n);
+    gEnvLua.createtable(L, 0, 0);
+    int t = gEnvLua.gettop(L);
+    if (!s) return 1;
+    try {
+        std::regex rx(regexPattern(L, 1));
+        std::string in(s, n);
+        int i = 0;
+        for (auto it = std::sregex_iterator(in.begin(), in.end(), rx); it != std::sregex_iterator(); ++it) {
+            std::string r = it->str(0);
+            gEnvLua.pushlstring(L, r.data(), r.size());
+            gEnvLua.rawseti(L, t, ++i);
+        }
+    } catch (...) {
+    }
+    return 1;
+}
+
+int l_regex_replace(lua_State *L) {
+    size_t n = 0, rn = 0;
+    const char *s = gEnvLua.tolstring(L, 2, &n);
+    const char *rep = gEnvLua.tolstring(L, 3, &rn);
+    if (!s || !rep) return envRaiseError(L, "Regex:Replace expects (input, replacement)");
+    try {
+        std::regex rx(regexPattern(L, 1));
+        std::string r = std::regex_replace(std::string(s, n), rx, std::string(rep, rn));
+        gEnvLua.pushlstring(L, r.data(), r.size());
+    } catch (...) {
+        return envRaiseError(L, "regex replace failed");
+    }
+    return 1;
+}
+
+int l_regex_new(lua_State *L) {
+    size_t n = 0;
+    const char *p = gEnvLua.tolstring(L, 1, &n);
+    if (!p) return envRaiseError(L, "Regex.new expects a pattern string");
+    try {
+        std::regex probe(std::string(p, n));
+    } catch (...) {
+        return envRaiseError(L, "invalid regex");
+    }
+    gEnvLua.createtable(L, 0, 4);
+    int o = gEnvLua.gettop(L);
+    gEnvLua.pushlstring(L, p, n);
+    gEnvLua.setfield(L, o, "__pattern");
+    envRegisterFunction(L, o, "Match", l_regex_match);
+    envRegisterFunction(L, o, "MatchMany", l_regex_matchmany);
+    envRegisterFunction(L, o, "Replace", l_regex_replace);
+    return 1;
+}
+
+struct WsConn {
+    int fd = -1;
+    bool tls = false;
+    jobject sock = nullptr;
+    jobject in = nullptr;
+    jobject out = nullptr;
+    std::mutex sendLock;
+    bool ready = false;
+    std::atomic<bool> closed{false};
+    std::vector<std::pair<std::string, bool>> pending;
+};
+
+struct WsQueuedEvent {
+    uint64_t wsId;
+    bool isClose;
+    std::string payload;
+};
+
+struct WsInstanceState {
+    std::shared_ptr<WsConn> conn;
+    int msgSignalRef = 0;
+    int closeSignalRef = 0;
+};
+
+std::vector<WsQueuedEvent> gWsEvents;
+std::unordered_map<uint64_t, WsInstanceState> gWsInstances;
+uint64_t gNextWsId = 1;
+
+JNIEnv *wsEnv(bool &att) {
+    att = false;
+    JavaVM *vm = AethericNetworking::javaVM();
+    if (!vm) return nullptr;
+    JNIEnv *env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) return env;
+    if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        att = true;
+        return env;
+    }
+    return nullptr;
+}
+
+void wsDetach(bool att) {
+    JavaVM *vm = AethericNetworking::javaVM();
+    if (att && vm) vm->DetachCurrentThread();
+}
+
+bool jclear(JNIEnv *env) {
+    if (!env->ExceptionCheck()) return false;
+    env->ExceptionClear();
+    return true;
+}
+
+bool wsTlsOpen(WsConn &c, JNIEnv *env, const std::string &host, int port) {
+    jclass fc = env->FindClass("javax/net/ssl/SSLSocketFactory");
+    jmethodID gd = fc ? env->GetStaticMethodID(fc, "getDefault", "()Ljavax/net/SocketFactory;") : nullptr;
+    jobject fac = gd ? env->CallStaticObjectMethod(fc, gd) : nullptr;
+    if (jclear(env) || !fac) return false;
+    jclass sfc = env->FindClass("javax/net/SocketFactory");
+    jmethodID cs = sfc ? env->GetMethodID(sfc, "createSocket", "(Ljava/lang/String;I)Ljava/net/Socket;") : nullptr;
+    jstring jh = env->NewStringUTF(host.c_str());
+    jobject s = cs ? env->CallObjectMethod(fac, cs, jh, static_cast<jint>(port)) : nullptr;
+    if (jclear(env) || !s) return false;
+    jclass sc = env->GetObjectClass(s);
+    jmethodID gi = env->GetMethodID(sc, "getInputStream", "()Ljava/io/InputStream;");
+    jmethodID go = env->GetMethodID(sc, "getOutputStream", "()Ljava/io/OutputStream;");
+    jobject i = env->CallObjectMethod(s, gi);
+    jobject o = env->CallObjectMethod(s, go);
+    if (jclear(env) || !i || !o) return false;
+    c.sock = env->NewGlobalRef(s);
+    c.in = env->NewGlobalRef(i);
+    c.out = env->NewGlobalRef(o);
+    c.tls = true;
+    return true;
+}
+
+bool wsPlainOpen(WsConn &c, const std::string &host, int port) {
+    struct addrinfo hints {};
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = nullptr;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) return false;
+    int fd = -1;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv {15, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return false;
+    c.fd = fd;
+    return true;
+}
+
+bool wsWriteRaw(WsConn &c, JNIEnv *env, const uint8_t *p, size_t n) {
+    if (!c.tls) {
+        size_t o = 0;
+        while (o < n) {
+            ssize_t r = send(c.fd, p + o, n - o, MSG_NOSIGNAL);
+            if (r <= 0) return false;
+            o += static_cast<size_t>(r);
+        }
+        return true;
+    }
+    if (!env) return false;
+    jclass oc = env->FindClass("java/io/OutputStream");
+    jmethodID w = env->GetMethodID(oc, "write", "([BII)V");
+    jmethodID f = env->GetMethodID(oc, "flush", "()V");
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(n));
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(n), reinterpret_cast<const jbyte *>(p));
+    env->CallVoidMethod(c.out, w, arr, 0, static_cast<jint>(n));
+    bool ok = !jclear(env);
+    if (ok) {
+        env->CallVoidMethod(c.out, f);
+        ok = !jclear(env);
+    }
+    env->DeleteLocalRef(arr);
+    env->DeleteLocalRef(oc);
+    return ok;
+}
+
+bool wsWrite(WsConn &c, const uint8_t *p, size_t n) {
+    std::lock_guard<std::mutex> g(c.sendLock);
+    if (!c.tls) return wsWriteRaw(c, nullptr, p, n);
+    bool att = false;
+    JNIEnv *env = wsEnv(att);
+    bool ok = wsWriteRaw(c, env, p, n);
+    wsDetach(att);
+    return ok;
+}
+
+bool wsReadExact(WsConn &c, JNIEnv *env, uint8_t *p, size_t n) {
+    size_t o = 0;
+    while (o < n) {
+        if (!c.tls) {
+            ssize_t r = recv(c.fd, p + o, n - o, 0);
+            if (r <= 0) return false;
+            o += static_cast<size_t>(r);
+        } else {
+            jclass ic = env->FindClass("java/io/InputStream");
+            jmethodID rd = env->GetMethodID(ic, "read", "([BII)I");
+            jbyteArray arr = env->NewByteArray(static_cast<jsize>(n - o));
+            jint r = env->CallIntMethod(c.in, rd, arr, 0, static_cast<jint>(n - o));
+            bool bad = jclear(env) || r <= 0;
+            if (!bad) env->GetByteArrayRegion(arr, 0, r, reinterpret_cast<jbyte *>(p + o));
+            env->DeleteLocalRef(arr);
+            env->DeleteLocalRef(ic);
+            if (bad) return false;
+            o += static_cast<size_t>(r);
+        }
+    }
+    return true;
+}
+
+std::vector<uint8_t> wsFrame(uint8_t op, const uint8_t *p, size_t n) {
+    std::vector<uint8_t> f;
+    f.push_back(static_cast<uint8_t>(0x80 | op));
+    if (n < 126) {
+        f.push_back(static_cast<uint8_t>(0x80 | n));
+    } else if (n < 65536) {
+        f.push_back(0x80 | 126);
+        f.push_back(static_cast<uint8_t>(n >> 8));
+        f.push_back(static_cast<uint8_t>(n & 0xff));
+    } else {
+        f.push_back(0x80 | 127);
+        for (int i = 7; i >= 0; i--) f.push_back(static_cast<uint8_t>((static_cast<uint64_t>(n) >> (i * 8)) & 0xff));
+    }
+    uint8_t mask[4];
+    randomBytes(mask, 4);
+    f.insert(f.end(), mask, mask + 4);
+    for (size_t i = 0; i < n; i++) f.push_back(p[i] ^ mask[i % 4]);
+    return f;
+}
+
+void wsShutdown(WsConn &c) {
+    if (!c.tls) {
+        if (c.fd >= 0) shutdown(c.fd, SHUT_RDWR);
+        return;
+    }
+    bool att = false;
+    JNIEnv *env = wsEnv(att);
+    if (env && c.sock) {
+        jclass sc = env->GetObjectClass(c.sock);
+        jmethodID cl = env->GetMethodID(sc, "close", "()V");
+        env->CallVoidMethod(c.sock, cl);
+        jclear(env);
+        env->DeleteLocalRef(sc);
+    }
+    wsDetach(att);
+}
+
+void wsPush(uint64_t id, bool isClose, const std::string &payload) {
+    std::lock_guard<std::mutex> g(gWsLock);
+    gWsEvents.push_back({id, isClose, payload});
+}
+
+void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std::string, std::string> headers) {
+    bool att = false;
+    JNIEnv *env = wsEnv(att);
+    bool wss = url.rfind("wss://", 0) == 0;
+    std::string rest = url.substr(url.find("://") + 3);
+    size_t slash = rest.find('/');
+    std::string hostPort = slash == std::string::npos ? rest : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
+    std::string host = hostPort;
+    int port = wss ? 443 : 80;
+    size_t colon = hostPort.rfind(':');
+    if (colon != std::string::npos && hostPort.find(']') == std::string::npos) {
+        host = hostPort.substr(0, colon);
+        port = atoi(hostPort.c_str() + colon + 1);
+    }
+    bool opened = wss ? (env && wsTlsOpen(*c, env, host, port)) : wsPlainOpen(*c, host, port);
+    bool ok = false;
+    if (opened) {
+        uint8_t key[16];
+        randomBytes(key, 16);
+        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + hostPort + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " +
+                          base64EncodeBytes(key, 16) + "\r\nSec-WebSocket-Version: 13\r\n";
+        for (const auto &kv : headers) {
+            std::string k = kv.first;
+            std::transform(k.begin(), k.end(), k.begin(), [](unsigned char ch) { return static_cast<char>(tolower(ch)); });
+            if (k == "host" || k == "upgrade" || k == "connection" || k.rfind("sec-websocket", 0) == 0 || k == "content-length") continue;
+            req += kv.first + ": " + kv.second + "\r\n";
+        }
+        req += "\r\n";
+        std::string head;
+        {
+            std::lock_guard<std::mutex> g(c->sendLock);
+            ok = wsWriteRaw(*c, env, reinterpret_cast<const uint8_t *>(req.data()), req.size());
+        }
+        while (ok && head.size() < 16384 && (head.size() < 4 || head.compare(head.size() - 4, 4, "\r\n\r\n") != 0)) {
+            uint8_t b;
+            if (!wsReadExact(*c, env, &b, 1)) {
+                ok = false;
+                break;
+            }
+            head.push_back(static_cast<char>(b));
+        }
+        ok = ok && head.find(" 101") != std::string::npos;
+    }
+    if (ok) {
+        std::vector<std::pair<std::string, bool>> pend;
+        {
+            std::lock_guard<std::mutex> g(c->sendLock);
+            c->ready = true;
+            pend.swap(c->pending);
+        }
+        for (const auto &m : pend) {
+            auto fr = wsFrame(m.second ? 2 : 1, reinterpret_cast<const uint8_t *>(m.first.data()), m.first.size());
+            wsWrite(*c, fr.data(), fr.size());
+        }
+        std::string msg;
+        while (!c->closed.load()) {
+            uint8_t h[2];
+            if (!wsReadExact(*c, env, h, 2)) break;
+            uint8_t op = h[0] & 0x0f;
+            bool fin = (h[0] & 0x80) != 0;
+            bool masked = (h[1] & 0x80) != 0;
+            uint64_t len = h[1] & 0x7f;
+            if (len == 126) {
+                uint8_t e[2];
+                if (!wsReadExact(*c, env, e, 2)) break;
+                len = (uint64_t(e[0]) << 8) | e[1];
+            } else if (len == 127) {
+                uint8_t e[8];
+                if (!wsReadExact(*c, env, e, 8)) break;
+                len = 0;
+                for (int i = 0; i < 8; i++) len = (len << 8) | e[i];
+            }
+            uint8_t mk[4] = {0, 0, 0, 0};
+            if (masked && !wsReadExact(*c, env, mk, 4)) break;
+            if (len > (64ULL << 20)) break;
+            std::vector<uint8_t> pl(static_cast<size_t>(len));
+            if (len > 0 && !wsReadExact(*c, env, pl.data(), pl.size())) break;
+            if (masked) for (size_t i = 0; i < pl.size(); i++) pl[i] ^= mk[i % 4];
+            if (op == 0x8) break;
+            if (op == 0x9) {
+                auto fr = wsFrame(0xA, pl.data(), pl.size());
+                wsWrite(*c, fr.data(), fr.size());
+                continue;
+            }
+            if (op == 0xA) continue;
+            msg.append(reinterpret_cast<const char *>(pl.data()), pl.size());
+            if (fin) {
+                wsPush(id, false, msg);
+                msg.clear();
+            }
+        }
+    }
+    c->closed.store(true);
+    if (c->tls && env) {
+        if (c->sock) {
+            jclass sc = env->GetObjectClass(c->sock);
+            jmethodID cl = env->GetMethodID(sc, "close", "()V");
+            env->CallVoidMethod(c->sock, cl);
+            jclear(env);
+            env->DeleteLocalRef(sc);
+            env->DeleteGlobalRef(c->sock);
+        }
+        if (c->in) env->DeleteGlobalRef(c->in);
+        if (c->out) env->DeleteGlobalRef(c->out);
+        c->sock = c->in = c->out = nullptr;
+    } else if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+    }
+    wsPush(id, true, "");
+    wsDetach(att);
+}
+
+int l_ws_signal_connect(lua_State *L) {
+    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE || gEnvLua.type(L, 2) != AETHERIC_LUA_TFUNCTION) {
+        return envRaiseError(L, "Connect expects (signal, callback)");
+    }
+    gEnvLua.getfield(L, 1, "_listeners");
+    int listIdx = gEnvLua.gettop(L);
+    int slot = static_cast<int>(gEnvLua.objlen(L, listIdx)) + 1;
+    gEnvLua.createtable(L, 0, 3);
+    int connIdx = gEnvLua.gettop(L);
+    gEnvLua.pushboolean(L, 1);
+    gEnvLua.setfield(L, connIdx, "Connected");
+    gEnvLua.pushvalue(L, 2);
+    gEnvLua.setfield(L, connIdx, "_fn");
+    gEnvLua.pushvalue(L, connIdx);
+    gEnvLua.rawseti(L, listIdx, slot);
+    envRegisterFunction(L, connIdx, "Disconnect", [](lua_State *L2) -> int {
+        if (gEnvLua.type(L2, 1) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.pushboolean(L2, 0);
+            gEnvLua.setfield(L2, 1, "Connected");
+        }
+        return 0;
+    });
+    gEnvLua.settop(L, connIdx);
+    return 1;
+}
+
+void createLuaSignalObject(lua_State *L) {
+    gEnvLua.createtable(L, 0, 4);
+    int sigIdx = gEnvLua.gettop(L);
+    gEnvLua.createtable(L, 4, 0);
+    gEnvLua.setfield(L, sigIdx, "_listeners");
+    envRegisterFunction(L, sigIdx, "Connect", l_ws_signal_connect);
+    envRegisterFunction(L, sigIdx, "connect", l_ws_signal_connect);
+}
+
+std::shared_ptr<WsConn> wsFind(lua_State *L) {
+    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) return nullptr;
+    gEnvLua.getfield(L, 1, "__ovr_ws_id");
+    uint64_t id = static_cast<uint64_t>(gEnvLua.tonumberx(L, -1, nullptr));
+    gEnvLua.settop(L, -2);
+    std::lock_guard<std::mutex> g(gWsLock);
+    auto it = gWsInstances.find(id);
+    return it == gWsInstances.end() ? nullptr : it->second.conn;
+}
+
+int l_ws_send(lua_State *L) {
+    auto c = wsFind(L);
+    if (!c) return envRaiseError(L, "expected WebSocket object");
+    size_t len = 0;
+    const char *msg = gEnvLua.tolstring(L, 2, &len);
+    if (!msg) return envRaiseError(L, "Send expects a string");
+    bool bin = gEnvLua.toboolean(L, 3) != 0;
+    if (c->closed.load()) return 0;
+    {
+        std::lock_guard<std::mutex> g(c->sendLock);
+        if (!c->ready) {
+            c->pending.emplace_back(std::string(msg, len), bin);
+            return 0;
+        }
+    }
+    auto fr = wsFrame(bin ? 2 : 1, reinterpret_cast<const uint8_t *>(msg), len);
+    wsWrite(*c, fr.data(), fr.size());
+    return 0;
+}
+
+int l_ws_close(lua_State *L) {
+    auto c = wsFind(L);
+    if (!c || c->closed.exchange(true)) return 0;
+    auto fr = wsFrame(0x8, nullptr, 0);
+    wsWrite(*c, fr.data(), fr.size());
+    wsShutdown(*c);
+    return 0;
+}
+
+int l_websocket_connect(lua_State *L) {
+    size_t len = 0;
+    const char *u = gEnvLua.tolstring(L, 1, &len);
+    if (!u) return envRaiseError(L, "WebSocket.connect expects a url string");
+    std::string url(u, len);
+    if (url.rfind("ws://", 0) != 0 && url.rfind("wss://", 0) != 0) {
+        return envRaiseError(L, "WebSocket url must start with ws:// or wss://");
+    }
+    std::map<std::string, std::string> hdr;
+    if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TTABLE) {
+        gEnvLua.pushnil(L);
+        while (gEnvLua.next(L, 2) != 0) {
+            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+                size_t kl = 0, vl = 0;
+                const char *k = gEnvLua.tolstring(L, -2, &kl);
+                const char *v = gEnvLua.tolstring(L, -1, &vl);
+                if (k && v) hdr[std::string(k, kl)] = std::string(v, vl);
+            }
+            gEnvLua.settop(L, -2);
+        }
+    }
+    uint64_t id;
+    auto conn = std::make_shared<WsConn>();
+    {
+        std::lock_guard<std::mutex> g(gWsLock);
+        id = gNextWsId++;
+    }
+    gEnvLua.createtable(L, 0, 6);
+    int wsTbl = gEnvLua.gettop(L);
+    gEnvLua.pushnumber(L, static_cast<double>(id));
+    gEnvLua.setfield(L, wsTbl, "__ovr_ws_id");
+    envRegisterFunction(L, wsTbl, "Send", l_ws_send);
+    envRegisterFunction(L, wsTbl, "Close", l_ws_close);
+    createLuaSignalObject(L);
+    gEnvLua.pushvalue(L, -1);
+    int msgRef = gEnvLua.ref(L, -1);
+    gEnvLua.settop(L, -2);
+    gEnvLua.setfield(L, wsTbl, "OnMessage");
+    createLuaSignalObject(L);
+    gEnvLua.pushvalue(L, -1);
+    int closeRef = gEnvLua.ref(L, -1);
+    gEnvLua.settop(L, -2);
+    gEnvLua.setfield(L, wsTbl, "OnClose");
+    {
+        std::lock_guard<std::mutex> g(gWsLock);
+        WsInstanceState st;
+        st.conn = conn;
+        st.msgSignalRef = msgRef;
+        st.closeSignalRef = closeRef;
+        gWsInstances[id] = st;
+    }
+    std::thread(wsRun, conn, id, url, hdr).detach();
+    gEnvLua.settop(L, wsTbl);
+    return 1;
+}
+
 static bool isLuarmorUrl(const std::string &url) {
     size_t schemeEnd = url.find("://");
     size_t hostStart = (schemeEnd == std::string::npos) ? 0 : (schemeEnd + 3);
@@ -880,7 +1606,7 @@ static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, 
         headers["User-Agent"] = "Seliware/1.0";
         headers["Seliware-Fingerprint"] = envPersistentHWID();
     } else {
-        headers["User-Agent"] = "Aetheric/1.02";
+        headers["User-Agent"] = "Aetheric/2.04";
         headers["Aetheric-Fingerprint"] = envPersistentHWID();
     }
     return headers;
@@ -956,7 +1682,7 @@ int l_request(lua_State *L) {
 
 int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "1.02");
+    gEnvLua.pushstring(L, "2.04");
     return 2;
 }
 
@@ -978,6 +1704,7 @@ const char *const kLz4DecompAliases[] = {"lz4decompress", "crypt.lz4decompress"}
 const char *const kRequestAliases[] = {"request", "http_request", "http.request", "syn.request"};
 const char *const kHttpGetAliases[] = {"httpget", "HttpGet", "HttpGetAsync"};
 const char *const kHttpPostAliases[] = {"httppost", "HttpPost", "HttpPostAsync"};
+const char *const kWsConnectAliases[] = {"WebSocket.connect", "websocket.connect", "syn.websocket.connect"};
 
 }
 
@@ -1062,6 +1789,11 @@ void envRegisterCryptAndCodecLibs(lua_State *L, int envIdx) {
     envRegisterAliases(L, kGenK, 1, l_crypt_generatekey);
     envRegisterAliases(L, kRand, 1, l_crypt_random);
     gEnvLua.settop(L, envIdx);
+    envEnsureSubtable(L, envIdx, "Regex");
+    int rxTbl = gEnvLua.gettop(L);
+    envRegisterFunction(L, rxTbl, "Escape", l_regex_escape);
+    envRegisterFunction(L, rxTbl, "new", l_regex_new);
+    gEnvLua.settop(L, envIdx);
 }
 
 void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
@@ -1075,6 +1807,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "delfolder", l_delfolder);
     envRegisterFunction(L, envIdx, "listfiles", l_listfiles);
     envRegisterFunction(L, envIdx, "loadfile", l_loadfile);
+    envRegisterFunction(L, envIdx, "dofile", l_dofile);
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "identifyexecutor", l_identifyexecutor);
@@ -1083,6 +1816,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterAliases(L, kRequestAliases, sizeof(kRequestAliases) / sizeof(kRequestAliases[0]), l_request);
     envRegisterAliases(L, kHttpGetAliases, sizeof(kHttpGetAliases) / sizeof(kHttpGetAliases[0]), envHttpGetImpl);
     envRegisterAliases(L, kHttpPostAliases, sizeof(kHttpPostAliases) / sizeof(kHttpPostAliases[0]), envHttpPostImpl);
+    envRegisterAliases(L, kWsConnectAliases, sizeof(kWsConnectAliases) / sizeof(kWsConnectAliases[0]), l_websocket_connect);
     gEnvLua.settop(L, envIdx);
 }
 
@@ -1090,10 +1824,69 @@ void envInstallEngineHooks(void) {
 }
 
 void envPumpWebSocketQueue(lua_State *L) {
-    (void)L;
+    std::vector<WsQueuedEvent> events;
+    {
+        std::lock_guard<std::mutex> g(gWsLock);
+        if (gWsEvents.empty()) return;
+        events.swap(gWsEvents);
+    }
+    int savedTop = gEnvLua.gettop(L);
+    for (const auto &ev : events) {
+        int sigRef = 0;
+        {
+            std::lock_guard<std::mutex> g(gWsLock);
+            auto it = gWsInstances.find(ev.wsId);
+            if (it != gWsInstances.end()) sigRef = ev.isClose ? it->second.closeSignalRef : it->second.msgSignalRef;
+        }
+        if (sigRef == 0) continue;
+        gEnvLua.getref(L, sigRef);
+        if (gEnvLua.type(L, -1) != AETHERIC_LUA_TTABLE) {
+            gEnvLua.settop(L, savedTop);
+            continue;
+        }
+        gEnvLua.getfield(L, -1, "_listeners");
+        int listIdx = gEnvLua.gettop(L);
+        if (gEnvLua.type(L, listIdx) == AETHERIC_LUA_TTABLE) {
+            int n = static_cast<int>(gEnvLua.objlen(L, listIdx));
+            for (int i = 1; i <= n; i++) {
+                gEnvLua.rawgeti(L, listIdx, i);
+                int connIdx = gEnvLua.gettop(L);
+                if (gEnvLua.type(L, connIdx) == AETHERIC_LUA_TTABLE) {
+                    gEnvLua.getfield(L, connIdx, "Connected");
+                    bool on = gEnvLua.toboolean(L, -1) != 0;
+                    gEnvLua.settop(L, -2);
+                    if (on) {
+                        gEnvLua.getfield(L, connIdx, "_fn");
+                        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+                            int nargs = 0;
+                            if (!ev.isClose) {
+                                gEnvLua.pushlstring(L, ev.payload.data(), ev.payload.size());
+                                nargs = 1;
+                            }
+                            envSafePCall(L, nargs, 0, 0);
+                        }
+                    }
+                }
+                gEnvLua.settop(L, listIdx);
+            }
+        }
+        gEnvLua.settop(L, savedTop);
+    }
 }
 
 void envResetLibState(void) {
-    std::lock_guard<std::mutex> lock(gAssetLock);
-    gCustomAssetMap.clear();
+    {
+        std::lock_guard<std::mutex> lock(gAssetLock);
+        gCustomAssetMap.clear();
+    }
+    std::vector<std::shared_ptr<WsConn>> conns;
+    {
+        std::lock_guard<std::mutex> g(gWsLock);
+        for (auto &kv : gWsInstances) conns.push_back(kv.second.conn);
+        gWsInstances.clear();
+        gWsEvents.clear();
+    }
+    for (auto &c : conns) {
+        if (!c->closed.exchange(true)) wsShutdown(*c);
+    }
 }

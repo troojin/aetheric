@@ -6,6 +6,9 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <exception>
+#include <functional>
+#include <map>
+#include <thread>
 #include <fcntl.h>
 #include <jni.h>
 #include <mutex>
@@ -24,6 +27,8 @@ namespace {
 
 static constexpr const char *kCrashWebhookUrl =
     "https://api.aethericed.xyz/crash-report";
+static constexpr const char *kExecErrorUrl =
+    "https://api.aethericed.xyz/exec-error";
 
 char gCrashPath[512] = {};
 char gStatePath[512] = {};
@@ -568,16 +573,54 @@ const char *exitReasonName(int reason) {
     }
 }
 
-std::string queryPreviousExitInfoFromJni() {
+struct ExitInfoResult {
+    std::string summary;
+    bool benignExit = false;
+};
+
+static bool containsIgnoreCase(const std::string &haystack, const char *needle) {
+    if (!needle || !needle[0]) return false;
+    std::string h = haystack;
+    std::string n = needle;
+    for (char &c : h) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    for (char &c : n) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return h.find(n) != std::string::npos;
+}
+
+static bool isBenignProcessExit(int reason, int status, const std::string &desc, const std::string &pname, const std::string &mainPkg) {
+    if (reason == 10 || reason == 11) {
+        return true;
+    }
+    if (reason == 1 && status == 0) {
+        return true;
+    }
+    if (reason == 13 && status == 0) {
+        if (containsIgnoreCase(desc, "swipe") ||
+            containsIgnoreCase(desc, "remove") ||
+            containsIgnoreCase(desc, "user") ||
+            containsIgnoreCase(desc, "clean") ||
+            containsIgnoreCase(desc, "force")) {
+            return true;
+        }
+    }
+    if (!mainPkg.empty() && !pname.empty() && pname != mainPkg) {
+        if (reason != 4 && reason != 5 && reason != 6 && reason != 2 && reason != 3) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ExitInfoResult queryPreviousExitInfoFromJni() {
+    ExitInfoResult res;
     JavaVM *vm = AethericNetworking::javaVM();
-    if (!vm) return "";
+    if (!vm) return res;
     JNIEnv *env = nullptr;
     bool attached = false;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
-        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return "";
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return res;
         attached = true;
     }
-    std::string out;
     jclass verCls = env->FindClass("android/os/Build$VERSION");
     if (env->ExceptionCheck()) { env->ExceptionClear(); verCls = nullptr; }
     jint sdkInt = 0;
@@ -589,7 +632,7 @@ std::string queryPreviousExitInfoFromJni() {
     }
     if (sdkInt < 30) {
         if (attached) vm->DetachCurrentThread();
-        return "";
+        return res;
     }
     jclass atCls = env->FindClass("android/app/ActivityThread");
     if (env->ExceptionCheck()) { env->ExceptionClear(); atCls = nullptr; }
@@ -608,6 +651,14 @@ std::string queryPreviousExitInfoFromJni() {
         if (env->ExceptionCheck()) { env->ExceptionClear(); pkgMid = nullptr; svcMid = nullptr; }
         jstring pkgStr = pkgMid ? reinterpret_cast<jstring>(env->CallObjectMethod(app, pkgMid)) : nullptr;
         if (env->ExceptionCheck()) { env->ExceptionClear(); pkgStr = nullptr; }
+        std::string pkgName;
+        if (pkgStr) {
+            const char *pu = env->GetStringUTFChars(pkgStr, nullptr);
+            if (pu) {
+                pkgName = pu;
+                env->ReleaseStringUTFChars(pkgStr, pu);
+            }
+        }
         jstring svcKey = env->NewStringUTF("activity");
         jobject am = (svcMid && svcKey) ? env->CallObjectMethod(app, svcMid, svcKey) : nullptr;
         if (env->ExceptionCheck()) { env->ExceptionClear(); am = nullptr; }
@@ -617,7 +668,7 @@ std::string queryPreviousExitInfoFromJni() {
             jclass amCls = env->GetObjectClass(am);
             jmethodID histMid = amCls ? env->GetMethodID(amCls, "getHistoricalProcessExitReasons", "(Ljava/lang/String;II)Ljava/util/List;") : nullptr;
             if (env->ExceptionCheck()) { env->ExceptionClear(); histMid = nullptr; }
-            jobject list = histMid ? env->CallObjectMethod(am, histMid, pkgStr, 0, 2) : nullptr;
+            jobject list = histMid ? env->CallObjectMethod(am, histMid, pkgStr, 0, 10) : nullptr;
             if (env->ExceptionCheck()) { env->ExceptionClear(); list = nullptr; }
             if (amCls) env->DeleteLocalRef(amCls);
             if (list) {
@@ -628,8 +679,41 @@ std::string queryPreviousExitInfoFromJni() {
                 jint sz = sizeMid ? env->CallIntMethod(list, sizeMid) : 0;
                 if (env->ExceptionCheck()) { env->ExceptionClear(); sz = 0; }
                 if (sz > 0 && getMid) {
-                    jobject info = env->CallObjectMethod(list, getMid, 0);
-                    if (env->ExceptionCheck()) { env->ExceptionClear(); info = nullptr; }
+                    jobject pickedInfo = nullptr;
+                    for (jint idx = 0; idx < sz; idx++) {
+                        jobject cand = env->CallObjectMethod(list, getMid, idx);
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); cand = nullptr; }
+                        if (!cand) continue;
+                        jclass cCls = env->GetObjectClass(cand);
+                        jmethodID pMid = cCls ? env->GetMethodID(cCls, "getProcessName", "()Ljava/lang/String;") : nullptr;
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); pMid = nullptr; }
+                        jstring jp = pMid ? reinterpret_cast<jstring>(env->CallObjectMethod(cand, pMid)) : nullptr;
+                        if (env->ExceptionCheck()) { env->ExceptionClear(); jp = nullptr; }
+                        std::string candPname;
+                        if (jp) {
+                            const char *pu = env->GetStringUTFChars(jp, nullptr);
+                            if (pu) {
+                                candPname = pu;
+                                env->ReleaseStringUTFChars(jp, pu);
+                            }
+                            env->DeleteLocalRef(jp);
+                        }
+                        if (cCls) env->DeleteLocalRef(cCls);
+                        if (!pickedInfo) {
+                            pickedInfo = cand;
+                        }
+                        if (!pkgName.empty() && candPname == pkgName) {
+                            if (pickedInfo != cand) {
+                                env->DeleteLocalRef(pickedInfo);
+                                pickedInfo = cand;
+                            }
+                            break;
+                        }
+                        if (pickedInfo != cand) {
+                            env->DeleteLocalRef(cand);
+                        }
+                    }
+                    jobject info = pickedInfo;
                     if (info) {
                         jclass iCls = env->GetObjectClass(info);
                         auto callInt = [&](const char *m) -> jint {
@@ -665,14 +749,15 @@ std::string queryPreviousExitInfoFromJni() {
                         jlong rss = callLong("getRss");
                         std::string desc = callStr("getDescription");
                         std::string pname = callStr("getProcessName");
-                        out += "ExitInfo: " + std::string(exitReasonName(reason)) + " (" + std::to_string(reason) + ")";
-                        out += " status=" + std::to_string(status);
-                        if (!pname.empty()) out += " proc=" + pname;
+                        res.benignExit = isBenignProcessExit(reason, status, desc, pname, pkgName);
+                        res.summary += "ExitInfo: " + std::string(exitReasonName(reason)) + " (" + std::to_string(reason) + ")";
+                        res.summary += " status=" + std::to_string(status);
+                        if (!pname.empty()) res.summary += " proc=" + pname;
                         if (pss >= 0 || rss >= 0) {
-                            out += " pss=" + std::to_string(pss) + "KB rss=" + std::to_string(rss) + "KB";
+                            res.summary += " pss=" + std::to_string(pss) + "KB rss=" + std::to_string(rss) + "KB";
                         }
                         if (!desc.empty()) {
-                            out += "\nExitDesc: " + desc;
+                            res.summary += "\nExitDesc: " + desc;
                         }
                         jmethodID trMid = iCls ? env->GetMethodID(iCls, "getTraceInputStream", "()Ljava/io/InputStream;") : nullptr;
                         if (env->ExceptionCheck()) { env->ExceptionClear(); trMid = nullptr; }
@@ -705,9 +790,9 @@ std::string queryPreviousExitInfoFromJni() {
                                         if (c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c < 0x7f)) printCnt++;
                                     }
                                     if (printCnt * 100 >= rawTrace.size() * 80) {
-                                        out += "\nExitTrace:\n" + rawTrace;
+                                        res.summary += "\nExitTrace:\n" + rawTrace;
                                     } else {
-                                        out += "\nExitTraceBytes: " + std::to_string(rawTrace.size());
+                                        res.summary += "\nExitTraceBytes: " + std::to_string(rawTrace.size());
                                     }
                                 }
                             }
@@ -731,7 +816,7 @@ std::string queryPreviousExitInfoFromJni() {
         env->DeleteLocalRef(app);
     }
     if (attached) vm->DetachCurrentThread();
-    return out;
+    return res;
 }
 
 std::string jsonEscape(const std::string &s) {
@@ -793,14 +878,6 @@ void AethericCrashReporter::install() {
     if (!gInstalled) {
         gInstalled = true;
         atexit(onExitCheck);
-    }
-    if (!gWatchdogRunning) {
-        gWatchdogRunning = true;
-        __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
-        pthread_t wd = 0;
-        if (pthread_create(&wd, nullptr, watchdogThreadMain, nullptr) == 0 && wd) {
-            pthread_detach(wd);
-        }
     }
     AETH_LOGI("CrashReporter::install: armed base=0x%llx crashPath=%s", static_cast<unsigned long long>(gAethericBase), gCrashPath);
 }
@@ -989,26 +1066,6 @@ std::string AethericCrashReporter::consumePendingCrashReport() {
         unlink(gCrashPath);
     }
     gFreezeWritten = 0;
-    if (out.empty() && gStatePath[0]) {
-        int sfd = open(gStatePath, O_RDONLY);
-        if (sfd >= 0) {
-            std::string st;
-            char buf[512];
-            ssize_t n = 0;
-            while ((n = read(sfd, buf, sizeof(buf))) > 0) {
-                st.append(buf, static_cast<size_t>(n));
-            }
-            close(sfd);
-            if (!st.empty()) {
-                out = "Silent Force-Close (no signal/Java exception caught)\nStage: " + st +
-                      "\nLastExec: " + std::string(gLastExec) + "\n";
-                std::string exitInfo = queryPreviousExitInfoFromJni();
-                if (!exitInfo.empty()) {
-                    out += exitInfo + "\n";
-                }
-            }
-        }
-    }
     if (gStatePath[0]) unlink(gStatePath);
     return out;
 }
@@ -1111,7 +1168,7 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
 
     std::string desc = "```text\n" + clipped + "\n```";
     std::string fields = "[{\"name\":\"Roblox Account\",\"value\":\"" + jsonEscape(rbxFieldVal) + "\",\"inline\":false},"
-                         "{\"name\":\"Aetheric\",\"value\":\"1.02\",\"inline\":true},"
+                         "{\"name\":\"Aetheric\",\"value\":\"2.04\",\"inline\":true},"
                          "{\"name\":\"Platform\",\"value\":\"Android\",\"inline\":true}]";
     std::string crashEmbed = "{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
         jsonEscape(desc) + "\",\"color\":15548997,\"fields\":" + fields + authorBlock + thumbBlock + "}";
@@ -1154,4 +1211,93 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
         return false;
     }
     return true;
+}
+
+namespace {
+
+std::mutex gReportMutex;
+size_t gLastCrashHash = 0;
+std::map<size_t, uint64_t> gExecSeen;
+int gExecSent = 0;
+
+std::string unsentPath() {
+    return resolveEarlyWorkspaceDir() + "/crash_unsent.txt";
+}
+
+void saveUnsent(const std::string &report) {
+    std::string p = unsentPath();
+    ensureParentDir(p.c_str());
+    int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    ssize_t w = write(fd, report.data(), report.size());
+    (void)w;
+    close(fd);
+}
+
+}
+
+void AethericCrashReporter::autoSendCrashReport(const std::string &report) {
+    if (report.empty()) return;
+    size_t h = std::hash<std::string>{}(report);
+    {
+        std::lock_guard<std::mutex> lock(gReportMutex);
+        if (h == gLastCrashHash) return;
+        gLastCrashHash = h;
+    }
+    std::thread([report]() {
+        std::string err;
+        if (!AethericCrashReporter::sendCrashReportToWebhook(report, &err)) {
+            AETH_LOGW("crash report send failed: %s", err.c_str());
+            saveUnsent(report);
+        }
+    }).detach();
+}
+
+void AethericCrashReporter::flushUnsentReports() {
+    std::string p = unsentPath();
+    std::string out;
+    int fd = open(p.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    char buf[1024];
+    ssize_t n = 0;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) out.append(buf, static_cast<size_t>(n));
+    close(fd);
+    unlink(p.c_str());
+    autoSendCrashReport(out);
+}
+
+void AethericCrashReporter::reportExecError(const std::string &kind, const std::string &message) {
+    if (message.empty()) return;
+    std::string msg = message.size() > 1500 ? message.substr(0, 1500) : message;
+    size_t h = std::hash<std::string>{}(kind + "|" + msg);
+    uint64_t now = nowMs();
+    {
+        std::lock_guard<std::mutex> lock(gReportMutex);
+        auto it = gExecSeen.find(h);
+        if (it != gExecSeen.end() && now - it->second < 60000) return;
+        if (gExecSent >= 25) return;
+        gExecSeen[h] = now;
+        gExecSent++;
+    }
+    std::string uname, dname, dUser, dId;
+    int64_t uid = 0;
+    {
+        std::lock_guard<std::mutex> lock(gAccountMutex);
+        uname = gRbxUsername;
+        dname = gRbxDisplayName;
+        uid = gRbxUserId;
+        dUser = gDiscordUsername;
+        dId = gDiscordUserId;
+    }
+    std::string script = gLastExec;
+    std::string body = "{\"kind\":\"" + jsonEscape(kind) + "\",\"error\":\"" + jsonEscape(msg) +
+        "\",\"platform\":\"Android\",\"version\":\"2.04\",\"roblox_username\":\"" + jsonEscape(uname) +
+        "\",\"roblox_display\":\"" + jsonEscape(dname) + "\",\"roblox_id\":" + std::to_string(uid) +
+        ",\"discord_username\":\"" + jsonEscape(dUser) + "\",\"discord_id\":\"" + jsonEscape(dId) +
+        "\",\"script_preview\":\"" + jsonEscape(script) + "\"}";
+    std::thread([body]() {
+        std::map<std::string, std::string> headers;
+        headers["Content-Type"] = "application/json";
+        AethericNetworking::performRequest(kExecErrorUrl, "POST", headers, body);
+    }).detach();
 }
