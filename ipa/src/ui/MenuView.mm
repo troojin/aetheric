@@ -1,4 +1,5 @@
 #import "ui/MenuView.h"
+#import "ui/WebMenu.h"
 #import "crash/CrashReporter.h"
 #import "ui/AethericIconData.h"
 #import "ui/StarfieldData.h"
@@ -1320,6 +1321,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     self.bgKeepAliveSwitch = [self addSettingRowTo:stack icon:@"arrow.clockwise" title:@"Background keepalive" sub:@"Stay connected when switching apps" initial:self.bgKeepAlive tag:7];
 
     [stack addArrangedSubview:[self makeSectionHeader:@"ACCOUNT"]];
+    [self addActionRowTo:stack icon:@"sparkles" title:@"New UI" sub:@"Use the same menu as Android" buttonTitle:@"Switch" action:@selector(useHTMLTapped)];
     [self addActionRowTo:stack icon:@"trash" title:@"Clear data" sub:@"Reset saved scripts and local settings" buttonTitle:@"Clear" action:@selector(clearDataTapped)];
     self.acctLabel = [self addActionRowTo:stack icon:@"person.crop.circle" title:@"" sub:@"Your Discord account" buttonTitle:@"Log out" action:@selector(logoutTapped)];
     [self refreshAccountLabel];
@@ -2688,6 +2690,10 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     [self showToast:@"Cleared saved data (cloud scripts kept)"];
 }
 
+- (void)useHTMLTapped {
+    [ModMenuManager setHTMLMode:YES];
+}
+
 - (void)logoutTapped {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *token = [ud stringForKey:@"aetheric-auth-token"];
@@ -3865,6 +3871,7 @@ static void (^_onRunHandler)(NSString *) = nil;
 
 + (void)setOnRunScript:(void (^)(NSString *))handler {
     _onRunHandler = [handler copy];
+    [AethericWebMenu setRunHandler:_onRunHandler];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (_menuVC) _menuVC.onRunScript = _onRunHandler;
     });
@@ -3872,6 +3879,7 @@ static void (^_onRunHandler)(NSString *) = nil;
 
 + (void)showToast:(NSString *)message {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu toast:message];
         [_menuVC showToast:message];
     });
 }
@@ -3906,6 +3914,7 @@ static void (^_onRunHandler)(NSString *) = nil;
     }
     [AethericCrashReporter recordLog:fullLine];
     dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu log:message];
         if (_menuVC) [_menuVC refreshLogsView];
     });
 }
@@ -3919,7 +3928,27 @@ static void (^_onRunHandler)(NSString *) = nil;
         if (buf.count > 400) [buf removeObjectAtIndex:0];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu robloxLog:message];
         if (_menuVC) [_menuVC refreshLogsView];
+    });
+}
+
++ (BOOL)htmlMode {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"aetheric-html-ui"];
+}
+
++ (void)setHTMLMode:(BOOL)on {
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"aetheric-html-ui"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu unload];
+        if (_overlayWindow) {
+            _overlayWindow.hidden = YES;
+            _overlayWindow.rootViewController = nil;
+            _overlayWindow = nil;
+            _menuVC = nil;
+        }
+        [self ensureOverlayWindow];
+        if (on) [AethericWebMenu show];
     });
 }
 
@@ -3944,7 +3973,11 @@ static void (^_onRunHandler)(NSString *) = nil;
 }
 
 + (void)ensureOverlayWindow {
-    if (_overlayWindow != nil) return;
+    if (_overlayWindow != nil || [AethericWebMenu active]) return;
+    if ([self htmlMode]) {
+        [AethericWebMenu setupWithRunHandler:_onRunHandler];
+        return;
+    }
     @try {
         UIWindowScene *scene = [self activeWindowScene];
         if (scene) {
@@ -3971,18 +4004,24 @@ static void (^_onRunHandler)(NSString *) = nil;
 + (void)showMenu {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self ensureOverlayWindow];
+        if ([AethericWebMenu active]) [AethericWebMenu show];
         [_menuVC showMenuAnimated];
     });
 }
 
 + (void)hideMenu {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu hide];
         [_menuVC hideToLogo];
     });
 }
 
 + (void)toggleMenu {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([AethericWebMenu active]) {
+            [AethericWebMenu toggle];
+            return;
+        }
         if (_menuVC.exited || _menuVC.menuHidden) [_menuVC reopenFromLogo];
         else [_menuVC hideToLogo];
     });
@@ -3990,6 +4029,7 @@ static void (^_onRunHandler)(NSString *) = nil;
 
 + (void)unloadMenu {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [AethericWebMenu unload];
         if (_overlayWindow) {
             _overlayWindow.hidden = YES;
             _overlayWindow.rootViewController = nil;

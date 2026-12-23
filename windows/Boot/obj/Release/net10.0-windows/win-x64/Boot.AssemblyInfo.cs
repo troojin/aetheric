@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AethericBoot")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d74f4a6a9c0a5bc0c3e9869781caa00d973f6369")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+6ac215cb9cb3ba04e8a7d19ef89d4344e5141428")]
 [assembly: System.Reflection.AssemblyProductAttribute("AethericBoot")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AethericBoot")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

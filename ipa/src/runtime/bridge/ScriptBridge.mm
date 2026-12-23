@@ -929,6 +929,24 @@ static int bridgeGetRef(lua_State *L, int ref) {
     return gEnvAPI.rawgeti(L, AETHERIC_LUA_REGISTRYINDEX, ref);
 }
 
+struct RawTV {
+    uint64_t value;
+    uint32_t extra;
+    int32_t tt;
+};
+
+static int rawIsCFunction(lua_State *L, int idx) {
+    auto *o = reinterpret_cast<RawTV *>(gEnvAPI.toobject(L, idx));
+    if (!o || o->tt != AETHERIC_LUA_TFUNCTION || !o->value) return 0;
+    return reinterpret_cast<uint8_t *>(o->value)[gEnvAPI.offsets->closureIsC] ? 1 : 0;
+}
+
+static int rawIsLFunction(lua_State *L, int idx) {
+    auto *o = reinterpret_cast<RawTV *>(gEnvAPI.toobject(L, idx));
+    if (!o || o->tt != AETHERIC_LUA_TFUNCTION || !o->value) return 0;
+    return reinterpret_cast<uint8_t *>(o->value)[gEnvAPI.offsets->closureIsC] ? 0 : 1;
+}
+
 static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     auto at = [slide](uintptr_t rva) -> uintptr_t {
         return rva ? (static_cast<uintptr_t>(slide) + rva) : 0;
@@ -950,8 +968,8 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     gEnvAPI.replace = reinterpret_cast<decltype(gEnvAPI.replace)>(at(off->luaReplace));
     gEnvAPI.type = reinterpret_cast<decltype(gEnvAPI.type)>(at(off->luaType));
     gEnvAPI.typename_fn = reinterpret_cast<decltype(gEnvAPI.typename_fn)>(at(off->luaTypename));
-    gEnvAPI.iscfunction = reinterpret_cast<decltype(gEnvAPI.iscfunction)>(at(off->luaIsCFunction));
-    gEnvAPI.isLfunction = reinterpret_cast<decltype(gEnvAPI.isLfunction)>(at(off->luaIsLFunction));
+    gEnvAPI.iscfunction = rawIsCFunction;
+    gEnvAPI.isLfunction = rawIsLFunction;
     gEnvAPI.tolstring = reinterpret_cast<decltype(gEnvAPI.tolstring)>(at(off->luaToLString));
     gEnvAPI.toboolean = reinterpret_cast<decltype(gEnvAPI.toboolean)>(at(off->luaToBoolean));
     gEnvAPI.tonumberx = reinterpret_cast<decltype(gEnvAPI.tonumberx)>(at(off->luaToNumberX));

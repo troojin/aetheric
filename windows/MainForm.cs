@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -123,6 +124,40 @@ public sealed class MainForm : Form
         }
     }
 
+    private static System.Collections.Generic.List<(string id, string dir, string src)> FindVersions()
+    {
+        var res = new System.Collections.Generic.List<(string, string, string)>();
+        string la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var roots = new[] { (Path.Combine(la, "Roblox", "Versions"), "Roblox"), (Path.Combine(la, "Bloxstrap", "Versions"), "Bloxstrap"), (Path.Combine(la, "Fishstrap", "Versions"), "Fishstrap"), (Path.Combine(pf, "Roblox", "Versions"), "Roblox") };
+        foreach (var (root, src) in roots)
+        {
+            if (!Directory.Exists(root)) continue;
+            foreach (string d in Directory.GetDirectories(root, "version-*"))
+            {
+                if (File.Exists(Path.Combine(d, "RobloxPlayerBeta.exe"))) res.Add((Path.GetFileName(d), d, src));
+            }
+        }
+        return res;
+    }
+
+    private async System.Threading.Tasks.Task SendVersions()
+    {
+        string? current = null;
+        try
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            string json = await http.GetStringAsync("https://cdn.troojin.com/aetheric/version.json?t=" + DateTime.UtcNow.Ticks);
+            using var d = JsonDocument.Parse(json);
+            if (d.RootElement.TryGetProperty("roblox", out var r) && r.TryGetProperty("version", out var v)) current = v.GetString();
+        }
+        catch
+        {
+        }
+        var list = FindVersions().Select(v => new { id = v.id, src = v.src, date = Directory.GetLastWriteTime(v.dir).ToString("o") }).ToList();
+        BeginInvoke(() => _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { versions = list, current })));
+    }
+
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
@@ -177,6 +212,19 @@ public sealed class MainForm : Form
                     }
                 }
                 _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { clients = list }));
+            }
+            else if (type == "versions")
+            {
+                _ = SendVersions();
+            }
+            else if (type == "launch")
+            {
+                string? id = doc.RootElement.TryGetProperty("id", out JsonElement idEl) ? idEl.GetString() : null;
+                string? exe = FindVersions().Where(v => v.id == id).Select(v => Path.Combine(v.dir, "RobloxPlayerBeta.exe")).FirstOrDefault();
+                if (exe != null)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true });
+                }
             }
             else if (type == "ready")
             {

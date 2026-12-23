@@ -2797,6 +2797,7 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "getscripthash", l_getscripthash);
     envRegisterFunction(L, envIdx, "getsenv", l_getsenv);
     envRegisterFunction(L, envIdx, "getscriptclosure", l_getscriptclosure);
+    envRegisterFunction(L, envIdx, "getscriptfunction", l_getscriptclosure);
     envRegisterFunction(L, envIdx, "getscripts", l_getscripts);
     envRegisterFunction(L, envIdx, "getrunningscripts", l_getrunningscripts);
     envRegisterFunction(L, envIdx, "getloadedmodules", l_getloadedmodules);
@@ -2852,6 +2853,14 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "rconsoleinput", l_return_empty_str);
     envRegisterFunction(L, envIdx, "rconsoledestroy", l_noop);
     envRegisterFunction(L, envIdx, "isrbxactive", l_return_true);
+    envRegisterFunction(L, envIdx, "consoleclear", l_noop);
+    envRegisterFunction(L, envIdx, "consolecreate", l_noop);
+    envRegisterFunction(L, envIdx, "consoledestroy", l_noop);
+    envRegisterFunction(L, envIdx, "consoleinput", l_return_empty_str);
+    envRegisterFunction(L, envIdx, "consoleprint", l_noop);
+    envRegisterFunction(L, envIdx, "consolesettitle", l_noop);
+    envRegisterFunction(L, envIdx, "isgameactive", l_return_true);
+    envRegisterFunction(L, envIdx, "dumpstring", l_return_empty_str);
     envRegisterFunction(L, envIdx, "keypress", l_noop);
     envRegisterFunction(L, envIdx, "keyrelease", l_noop);
     envRegisterFunction(L, envIdx, "keytap", l_noop);
@@ -2871,6 +2880,7 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "messagebox", l_noop);
     envRegisterAliases(L, kQueueTeleportAliases, 3, l_noop);
     envRegisterFunction(L, envIdx, "setclipboard", l_setclipboard);
+    envRegisterFunction(L, envIdx, "toclipboard", l_setclipboard);
     envRegisterFunction(L, envIdx, "setrbxclipboard", l_setclipboard);
     envRegisterFunction(L, envIdx, "getbspval", l_return_empty_str);
     envRegisterFunction(L, envIdx, "getpcd", l_return_empty_str);

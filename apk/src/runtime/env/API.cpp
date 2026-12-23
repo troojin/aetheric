@@ -165,6 +165,52 @@ static int newcclosureEntry(lua_State *L) {
     return gEnvLua.gettop(L);
 }
 
+static std::unordered_map<lua_State *, void *> gNcSaved;
+static std::unordered_map<void *, void *> gHookOrigF;
+
+static int hookOrigEntry(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    void *cl = currentRunningClosure(L);
+    void *f = nullptr;
+    gEnvStateLock.lock();
+    auto it = gHookOrigF.find(cl);
+    if (it != gHookOrigF.end()) {
+        f = it->second;
+    }
+    void **ncp = reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
+    if (!*ncp) {
+        auto sv = gNcSaved.find(L);
+        if (sv != gNcSaved.end()) {
+            *ncp = sv->second;
+        }
+    }
+    gEnvStateLock.unlock();
+    if (!f) {
+        return envRaiseError(L, "hook original missing");
+    }
+    return reinterpret_cast<lua_CFunction>(f)(L);
+}
+
+static void wrapHookOrig(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (!tv || tv->tt != AETHERIC_LUA_TFUNCTION) {
+        return;
+    }
+    uint8_t *cl = reinterpret_cast<uint8_t *>(tv->value);
+    if (!cl[off->closureIsC]) {
+        return;
+    }
+    void *f = *reinterpret_cast<void **>(cl + off->closureF);
+    if (f == reinterpret_cast<void *>(hookOrigEntry)) {
+        return;
+    }
+    gEnvStateLock.lock();
+    gHookOrigF[cl] = f;
+    gEnvStateLock.unlock();
+    *reinterpret_cast<lua_CFunction *>(cl + off->closureF) = hookOrigEntry;
+}
+
 static int hookedCClosureEntry(lua_State *L) {
     const auto *off = gEnvLua.offsets;
     void *cl = currentRunningClosure(L);
@@ -188,10 +234,25 @@ static int hookedCClosureEntry(lua_State *L) {
     if (hookRef == 0) {
         return envRaiseError(L, "hooked closure missing replacement");
     }
+    void **ncp = reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
+    void *nc = *ncp;
+    void *prevNc = nullptr;
+    if (nc) {
+        gEnvStateLock.lock();
+        prevNc = gNcSaved[L];
+        gNcSaved[L] = nc;
+        gEnvStateLock.unlock();
+    }
     gEnvLua.getref(L, hookRef);
     gEnvLua.insert(L, 1);
     void *funcPtr = gEnvLua.toobject(L, 1);
     gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 1);
+    if (nc) {
+        gEnvStateLock.lock();
+        gNcSaved[L] = prevNc;
+        gEnvStateLock.unlock();
+        *ncp = nc;
+    }
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
     if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
         return -1;
@@ -461,6 +522,14 @@ static int cloneFunctionAtIndex(lua_State *L, int idx) {
         lua_CFunction cf = *reinterpret_cast<lua_CFunction *>(srcCl + off->closureF);
         lua_Continuation cont = *reinterpret_cast<lua_Continuation *>(srcCl + off->closureCont);
         void *rawDname = *reinterpret_cast<void **>(srcCl + off->closureDebugname);
+        if (cf == hookOrigEntry) {
+            gEnvStateLock.lock();
+            auto oit = gHookOrigF.find(srcCl);
+            if (oit != gHookOrigF.end()) {
+                cf = reinterpret_cast<lua_CFunction>(oit->second);
+            }
+            gEnvStateLock.unlock();
+        }
         if (cf == hookedCClosureEntry) {
             gEnvStateLock.lock();
             auto it = gHookedClosures.find(srcCl);
@@ -613,6 +682,7 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
     if (!restoringViaOld) {
         SavedClosureSnapshot snap;
         cloneFunctionAtIndex(L, targetIdx);
+        wrapHookOrig(L);
         snap.origRef = gEnvLua.ref(L, -1);
         gEnvLua.settop(L, -2);
         snap.origIsC = *reinterpret_cast<uint8_t *>(tCl + off->closureIsC);
@@ -636,6 +706,7 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
         returnOldRef = snap.origRef;
     } else {
         cloneFunctionAtIndex(L, targetIdx);
+        wrapHookOrig(L);
         returnOldRef = gEnvLua.ref(L, -1);
         gEnvLua.settop(L, -2);
         int oldHookRef = 0;
@@ -1125,6 +1196,14 @@ static int l_getnamecallmethod(lua_State *L) {
     const auto *off = gEnvLua.offsets;
     uint8_t *ts = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateNamecall);
     if (!ts) {
+        gEnvStateLock.lock();
+        auto sv = gNcSaved.find(L);
+        if (sv != gNcSaved.end()) {
+            ts = reinterpret_cast<uint8_t *>(sv->second);
+        }
+        gEnvStateLock.unlock();
+    }
+    if (!ts) {
         gEnvLua.pushnil(L);
         return 1;
     }
@@ -1210,6 +1289,15 @@ static uint8_t *resolveLuaProtoArg(lua_State *L, int idx) {
     return *reinterpret_cast<uint8_t **>(cl + off->closureP);
 }
 
+static void pushConstantValue(lua_State *L, AethericTValue *k) {
+    int tt = k->tt;
+    if (tt == AETHERIC_LUA_TNIL || tt == AETHERIC_LUA_TBOOLEAN || tt == AETHERIC_LUA_TNUMBER || tt == AETHERIC_LUA_TVECTOR || tt == AETHERIC_LUA_TSTRING) {
+        envPushValueOrNil(L, k);
+    } else {
+        gEnvLua.pushnil(L);
+    }
+}
+
 static int l_debug_getconstant(lua_State *L) {
     uint8_t *p = resolveLuaProtoArg(L, 1);
     if (!p) {
@@ -1223,7 +1311,7 @@ static int l_debug_getconstant(lua_State *L) {
         return envRaiseError(L, "constant index out of range");
     }
     auto *k = *reinterpret_cast<AethericTValue **>(p + off->protoK);
-    envPushValueOrNil(L, &k[idx - 1]);
+    pushConstantValue(L, &k[idx - 1]);
     return 1;
 }
 
@@ -1238,7 +1326,7 @@ static int l_debug_getconstants(lua_State *L) {
     gEnvLua.createtable(L, sizek, 0);
     int tblIdx = gEnvLua.gettop(L);
     for (int32_t i = 0; i < sizek; i++) {
-        envPushValueOrNil(L, &k[i]);
+        pushConstantValue(L, &k[i]);
         gEnvLua.rawseti(L, tblIdx, i + 1);
     }
     return 1;
@@ -1975,6 +2063,9 @@ int envYieldableCall(lua_State *L, int nargs, int nresults) {
 }
 
 void envRegisterFunction(lua_State *L, int tableIdx, const char *name, lua_CFunction fn, lua_Continuation cont, int nup) {
+    if (tableIdx < 0 && tableIdx > -10000) {
+        tableIdx = gEnvLua.gettop(L) + tableIdx + 1 - nup;
+    }
     gEnvLua.pushcclosurek(L, fn, name, nup, cont ? cont : passthroughCont);
     auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
     if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {

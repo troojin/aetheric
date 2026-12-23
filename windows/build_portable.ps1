@@ -29,6 +29,7 @@ $manifest = [ordered]@{
     version = $ver
     files   = [ordered]@{ windowsApp = "aetheric/Aetheric-app.zip" }
     sha256  = [ordered]@{ windowsApp = $sha }
+    roblox  = [ordered]@{ version = "version-c1f9d027352b4852" }
 }
 [System.IO.File]::WriteAllText((Join-Path $dist "version.json"), ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
 

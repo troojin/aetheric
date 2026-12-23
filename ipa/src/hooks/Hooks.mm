@@ -142,6 +142,16 @@ static void stopBackgroundKeepAlive(void) {
     }
 }
 
+static NSInteger (*gOrigAppState)(id, SEL) = NULL;
+
+static NSInteger hook_appState(id self, SEL _cmd) {
+    NSInteger st = gOrigAppState ? gOrigAppState(self, _cmd) : UIApplicationStateActive;
+    if (gBypassedBgLifecycle && st != UIApplicationStateActive && isBgKeepAliveEnabled()) {
+        return UIApplicationStateActive;
+    }
+    return st;
+}
+
 static void hook_appWillResignActive(id self, SEL _cmd, UIApplication *app) {
     if (isBgKeepAliveEnabled()) {
         gBypassedBgLifecycle = YES;
@@ -246,6 +256,12 @@ void installHooks(void) {
     SEL leave1a = @selector(leaveUGCGame:);
     SEL leave1b = @selector(gotRBDidLeaveGameNotification:);
     SEL leave1c = @selector(didObserveGameWillCloseSignal:);
+
+    Method stateMethod = class_getInstanceMethod([UIApplication class], @selector(applicationState));
+    if (stateMethod && !gOrigAppState) {
+        gOrigAppState = (NSInteger (*)(id, SEL))method_getImplementation(stateMethod);
+        method_setImplementation(stateMethod, (IMP)hook_appState);
+    }
 
     unsigned int classCount = 0;
     Class *classes = objc_copyClassList(&classCount);

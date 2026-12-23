@@ -1225,6 +1225,7 @@ button { touch-action: manipulation; }
       <div class="sec-header">PROTECTION</div>
       <div class="set-row"><div><div class="set-title">Anti-AFK</div><div class="set-sub">Prevent 20-minute idle kick</div></div><label class="switch"><input id="sw-antiAfk" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Background keepalive</div><div class="set-sub">Stay connected when switching apps</div></div><label class="switch"><input id="sw-bgKeepAlive" type="checkbox" checked><span class="slider"></span></label></div>
+      <div id="classicRow" class="set-row" style="display:none"><div><div class="set-title">Classic UI</div><div class="set-sub">Switch back to the native menu</div></div><button id="classicBtn" class="logout-btn" type="button">Switch</button></div>
     </div></div></div>
 
   </div>
@@ -1477,6 +1478,7 @@ button { touch-action: manipulation; }
     document.body.classList.add("native-webview");
   }
   const postNative = (payload) => { try { nativeBridge?.postMessage(payload); } catch {} };
+  if (nativeBridge && window.__AETHERIC_IOS__) { $("classicRow").style.display = ""; $("classicBtn").onclick = () => postNative({ type: "setUiMode", html: false }); }
   const clipWaiters = new Map();
   let clipSeq = 1;
   window.__aethericResolveClip = (id, text) => {

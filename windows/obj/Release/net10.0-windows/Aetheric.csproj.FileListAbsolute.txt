@@ -84,8 +84,8 @@ C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\Microsoft.Web.
 C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\Microsoft.Web.WebView2.Core.xml
 C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\Microsoft.Web.WebView2.WinForms.xml
 C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\Microsoft.Web.WebView2.Wpf.xml
-C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\chunks\3pm2j3owmzxz1.css
-C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\chunks\06u0xjav30jh0.js
-C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\ccIzHaenOFvrBwWeFZ8Dj\_buildManifest.js
-C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\ccIzHaenOFvrBwWeFZ8Dj\_clientMiddlewareManifest.js
-C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\ccIzHaenOFvrBwWeFZ8Dj\_ssgManifest.js
+C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\chunks\1j2tguiuq_tj5.css
+C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\chunks\2-tspj9dhi_yd.js
+C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\SKIaF914uIYv5yVKYfRM8\_buildManifest.js
+C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\SKIaF914uIYv5yVKYfRM8\_clientMiddlewareManifest.js
+C:\Users\pierr\Documents\Dev & Projects\Aetheric\windows\dist\app\web\out\_next\static\SKIaF914uIYv5yVKYfRM8\_ssgManifest.js

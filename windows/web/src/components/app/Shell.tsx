@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
-import Clients, { type Client } from "./Clients";
+import Clients, { type Client, type Ver } from "./Clients";
 import Hub, { type Saved } from "./Hub";
 import Ico from "./ico";
 import { post, useLocal } from "./store";
@@ -30,6 +30,8 @@ export default function Shell({ name, onLogout }: { name: string; onLogout: () =
   const [tabs, setTabs] = useLocal<Tab[]>("aetheric-exec-tabs", blank);
   const [cur, setCur] = useState(1);
   const [clients, setClients] = useState<Client[]>([]);
+  const [vers, setVers] = useState<Ver[]>([]);
+  const [latest, setLatest] = useState<string | null>(null);
   const [target, setTarget] = useLocal<number>("aetheric-pc-target", 0);
   const [lines, setLines] = useState<Line[]>([]);
   const [toast, setToast] = useState("");
@@ -44,8 +46,9 @@ export default function Shell({ name, onLogout }: { name: string; onLogout: () =
 
   useEffect(() => {
     const h = (e: { data: unknown }) => {
-      const d = e.data as { status?: string; log?: string; level?: Line["k"]; clients?: Client[] } | null;
+      const d = e.data as { status?: string; log?: string; level?: Line["k"]; clients?: Client[]; versions?: Ver[]; current?: string | null } | null;
       if (d?.clients) setClients(d.clients);
+      if (d?.versions) { setVers(d.versions); setLatest(d.current ?? null); }
       if (d?.status) log(d.status);
       if (d?.log) log(d.log, d.level || "info");
     };
@@ -58,6 +61,7 @@ export default function Shell({ name, onLogout }: { name: string; onLogout: () =
   useEffect(() => {
     if (view !== "clients") return;
     post("clients");
+    post("versions");
     const t = setInterval(() => post("clients"), 3000);
     return () => clearInterval(t);
   }, [view]);
@@ -168,7 +172,7 @@ export default function Shell({ name, onLogout }: { name: string; onLogout: () =
           />
         )}
 
-        {view === "clients" && <Clients list={clients} target={target} setTarget={setTarget} refresh={() => post("clients")} />}
+        {view === "clients" && <Clients list={clients} target={target} setTarget={setTarget} versions={vers} latest={latest} launch={(id) => { post("launch", { id }); say("Launching Roblox"); }} getRoblox={() => post("openUrl", { url: "https://www.roblox.com/download" })} refresh={() => { post("clients"); post("versions"); }} />}
 
         {view === "console" && (
           <div className="flex h-full flex-col">

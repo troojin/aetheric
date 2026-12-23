@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)hideMenu;
 + (void)toggleMenu;
 + (void)unloadMenu;
++ (BOOL)htmlMode;
++ (void)setHTMLMode:(BOOL)on;
 + (void)setOnRunScript:(void (^)(NSString *source))handler;
 + (void)showToast:(NSString *)message;
 + (void)appendLog:(NSString *)message;
