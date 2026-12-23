@@ -412,7 +412,7 @@ static int l_iscclosure(lua_State *L) {
         return envRaiseError(L, "expected function");
     }
     auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
-    gEnvLua.pushboolean(L, (tv && tv->value && reinterpret_cast<uint8_t *>(tv->value)[3]) ? 1 : 0);
+    gEnvLua.pushboolean(L, (tv && tv->value && reinterpret_cast<uint8_t *>(tv->value)[gEnvLua.offsets->closureIsC]) ? 1 : 0);
     return 1;
 }
 
@@ -421,7 +421,7 @@ static int l_islclosure(lua_State *L) {
         return envRaiseError(L, "expected function");
     }
     auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
-    gEnvLua.pushboolean(L, (tv && tv->value && !reinterpret_cast<uint8_t *>(tv->value)[3]) ? 1 : 0);
+    gEnvLua.pushboolean(L, (tv && tv->value && !reinterpret_cast<uint8_t *>(tv->value)[gEnvLua.offsets->closureIsC]) ? 1 : 0);
     return 1;
 }
 

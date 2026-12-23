@@ -130,8 +130,6 @@ button:disabled {
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.35); }
 
-#stars { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; transition: opacity 0.4s ease; }
-#stars.off { opacity: 0; }
 .backdrop { display: none; }
 
 .loader-overlay {
@@ -165,7 +163,6 @@ button:disabled {
   background: rgba(9, 9, 9, 0.9);
   animation: popIn 0.36s var(--ease) both;
 }
-.sf { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.25; z-index: -1; pointer-events: none; animation: subtleDrift 22s ease-in-out infinite alternate; }
 .loader-title { font-size: 22px; font-weight: 500; letter-spacing: -0.03em; }
 .spinner.sm { width: 18px; height: 18px; border-width: 2px; }
 .more-load { display: flex; justify-content: center; padding: 18px 0 24px; }
@@ -1072,11 +1069,6 @@ button { touch-action: manipulation; }
 .hub-card .save-btn { height: 40px; font-size: 14px; }
 .hub-card { cursor: pointer; }
 .modal-card { position: relative; isolation: isolate; overflow: hidden; }
-.modal-card.sheet::before, .modal-card.filter::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0.2;
-  background: url("https://aethericed.xyz/images/starfield.webp") center / cover;
-  animation: subtleDrift 22s ease-in-out infinite alternate;
-}
 *, *::before, *::after { box-shadow: none !important; text-shadow: none !important; }
 .tok-link { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .logs-view { white-space: normal; padding: 6px; }
@@ -1094,7 +1086,6 @@ button { touch-action: manipulation; }
 .toast.err .t-ic { color: #f58a90; }
 .toast .t-ic svg { width: 16px; height: 16px; }
 .hub-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
-.hub-card::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0.55; mix-blend-mode: screen; background: url("https://aethericed.xyz/images/starfield.webp") center / cover; }
 .hub-card, .script-row, .modal-card.viewer { position: relative; isolation: isolate; overflow: hidden; }
 .gbg {
   position: absolute; inset: 0; z-index: -2; pointer-events: none;
@@ -1166,12 +1157,11 @@ button { touch-action: manipulation; }
 </style>
 </head>
 <body>
-<canvas id="stars" aria-hidden="true"></canvas>
 <div id="backdrop" class="backdrop"></div>
 
 <div id="loader" class="loader-overlay">
-  <div id="loaderLoading" class="loader-card"><img class="sf" src="https://cdn.troojin.com/aetheric/images/starfield.webp" alt="" onerror="this.remove()"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div>
-  <div id="loaderLogin" class="loader-card hidden"><img class="sf" src="https://cdn.troojin.com/aetheric/images/starfield.webp" alt="" onerror="this.remove()"><div class="loader-title">Aetheric</div><div class="login-sub">Copy link, sign in, then paste code</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div class="code-row"><input id="loginCodeInput" type="text" placeholder="Enter code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="loginPasteBtn" class="paste-btn" type="button">Paste</button></div><button id="loginSubmitBtn" class="submit-btn" type="button">Submit Code</button></div>
+  <div id="loaderLoading" class="loader-card"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div>
+  <div id="loaderLogin" class="loader-card hidden"><div class="loader-title">Aetheric</div><div class="login-sub">Copy link, sign in, then paste code</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div class="code-row"><input id="loginCodeInput" type="text" placeholder="Enter code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="loginPasteBtn" class="paste-btn" type="button">Paste</button></div><button id="loginSubmitBtn" class="submit-btn" type="button">Submit Code</button></div>
 </div>
 
 <div id="app" class="app-container" style="opacity:0">
@@ -1234,7 +1224,6 @@ button { touch-action: manipulation; }
         <div id="sideSegment" class="seg-control" style="width:118px"><button class="seg-btn active" data-side="0">Right</button><button class="seg-btn" data-side="1">Left</button></div></div>
       <div class="set-row"><div><div class="set-title">Compact menu</div><div class="set-sub">Show only icons in sidebar</div></div><label class="switch"><input id="sw-compact" type="checkbox"><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Syntax highlighting</div><div class="set-sub">Color Lua code in the editor</div></div><label class="switch"><input id="sw-hl" type="checkbox" checked><span class="slider"></span></label></div>
-      <div class="set-row"><div><div class="set-title">Show stars</div><div class="set-sub">Starry background behind the app</div></div><label class="switch"><input id="sw-stars" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="sec-header">BEHAVIOR</div>
       <div class="set-row"><div><div class="set-title">Swipe &amp; pull gestures</div><div class="set-sub">Drag menu off to hide, pull edge to open</div></div><label class="switch"><input id="sw-swipe" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Hidden style</div><div class="set-sub">Show Aetheric icon or side pull box</div></div>
@@ -1283,63 +1272,7 @@ button { touch-action: manipulation; }
 <button id="edgeBox" class="edge-box right hidden" title="Pull to open Aetheric"><span class="grip"></span><img src="https://cdn.troojin.com/aetheric/icon.png" alt="Aetheric"></button>
 <div id="toast" class="toast"></div>
 
-<script>
-(() => {
-  const canvas = document.getElementById("stars"), ctx = canvas.getContext("2d");
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const palette = ["#ffffff", "#dce8ff", "#fff0dc", "#c7d8ff"];
-  let w = 0, h = 0, stars = [], raf = 0;
-  const seeded = seed => { let s = seed % 2147483647; if (s <= 0) s += 2147483646; return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646; };
 
-  function build() {
-    const dpr = 1;
-    w = innerWidth; h = innerHeight;
-    canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const rand = seeded(4219), n = Math.min(260, Math.max(120, Math.floor(w * h / 9000)));
-    stars = [];
-    for (let i = 0; i < n; i++) {
-      const bright = rand() < 0.08;
-      stars.push({
-        x: rand() * w, y: rand() * h,
-        r: bright ? 0.8 + rand() * 0.45 : 0.3 + rand() * 0.5,
-        a: bright ? 0.75 + rand() * 0.25 : 0.2 + rand() * 0.5,
-        c: palette[Math.floor(rand() * palette.length)],
-        tp: rand() * 6.28, ts: 0.001 + rand() * 0.002, vx: 0.0025 * (0.4 + rand()), vy: 0.0009 * (0.4 + rand())
-      });
-    }
-  }
-
-  function draw(now) {
-    ctx.clearRect(0, 0, w, h);
-    for (const s of stars) {
-      ctx.globalAlpha = s.a * (reduced ? 1 : 0.78 + 0.22 * Math.sin(now * s.ts + s.tp));
-      ctx.fillStyle = s.c;
-      const t = reduced ? 0 : now, x = ((s.x + s.vx * t) % w + w) % w, y = ((s.y + s.vy * t) % h + h) % h, d = s.r * 2;
-      ctx.fillRect(x - s.r, y - s.r, d, d);
-    }
-    ctx.globalAlpha = 1;
-  }
-  let last = 0;
-  const loop = now => {
-    raf = requestAnimationFrame(loop);
-    if (document.hidden || now - last < 33) return;
-    last = now;
-    draw(now);
-  };
-
-  window.setStarsVisible = on => {
-    canvas.classList.toggle("off", !on);
-    cancelAnimationFrame(raf);
-    if (on) reduced ? draw(0) : (raf = requestAnimationFrame(loop));
-  };
-
-  addEventListener("resize", () => { build(); if (reduced) draw(0); });
-  build();
-  let on = true;
-  try { on = (JSON.parse(localStorage.getItem("aetheric-menu-settings")) || {}).stars !== false; } catch {}
-  window.setStarsVisible(on);
-})();
 </script>
 <script>
 (() => {
@@ -1388,7 +1321,7 @@ button { touch-action: manipulation; }
     : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${IC[n]}</svg>`;
   document.querySelectorAll("i[data-ic]").forEach(e => { e.style.display = "contents"; e.innerHTML = svg(e.dataset.ic); });
 
-  const defaults = { stars: true, compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", clipMode: false, antiAfk: true, bgKeepAlive: true };
+  const defaults = { compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", clipMode: false, antiAfk: true, bgKeepAlive: true };
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   const cloud = (() => {
@@ -2227,11 +2160,10 @@ button { touch-action: manipulation; }
   $("copyLogsBtn").onclick = () => copyText(logs[state.logTab].join("\n"), "Logs copied");
   $("clearLogsBtn").onclick = () => { logs[state.logTab] = []; refreshLogs(); };
 
-  ["stars", "compact", "hl", "swipe", "logo", "logoClick", "antiAfk", "bgKeepAlive"].forEach(k => {
+  ["compact", "hl", "swipe", "logo", "logoClick", "antiAfk", "bgKeepAlive"].forEach(k => {
     const el = $("sw-" + k); el.checked = !!settings[k];
     el.onchange = () => {
       settings[k] = el.checked; saveSettings(); layout(); syncEditor();
-      if (k === "stars" && window.setStarsVisible) window.setStarsVisible(el.checked);
       if (typeof window.onSettingChange === "function") window.onSettingChange(k, el.checked);
       postNative({ type: "setting", key: k, value: el.checked });
     };
@@ -2317,7 +2249,7 @@ button { touch-action: manipulation; }
   addIc($("sheetCancel"), "x"); addIc($("sheetSave"), "check"); addIc($("viewerClose"), "x"); addIc($("viewerSave"), "bookmark"); addIc($("viewerRun"), "play");
   addIc($("filterReset"), "refresh"); addIc($("filterApply"), "check");
   document.querySelectorAll(".filter-clear").forEach(b => addIc(b, "x"));
-  const SI = { sideSegment: "sidebar", "sw-compact": "list", "sw-hl": "code", "sw-stars": "star", "sw-swipe": "move", "sw-logo": "zap", "sw-logoClick": "target", "sw-antiAfk": "shield", "sw-bgKeepAlive": "refresh" };
+  const SI = { sideSegment: "sidebar", "sw-compact": "list", "sw-hl": "code", "sw-swipe": "move", "sw-logo": "zap", "sw-logoClick": "target", "sw-antiAfk": "shield", "sw-bgKeepAlive": "refresh" };
   for (const [id, ic] of Object.entries(SI)) {
     const l = $(id)?.closest(".set-row")?.firstElementChild; if (!l) continue;
     const w = document.createElement("div"); while (l.firstChild) w.appendChild(l.firstChild);

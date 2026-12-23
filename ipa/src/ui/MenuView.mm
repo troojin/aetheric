@@ -38,6 +38,7 @@ static UIImage *ovrStarfieldImage(void) {
 }
 
 static void ovrAddStarfieldBackground(UIView *container, CGFloat alpha) {
+    return;
     UIImage *img = ovrStarfieldImage();
     if (!img) return;
     container.clipsToBounds = YES;
@@ -229,6 +230,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 }
 
 - (void)setStarsActive:(BOOL)active {
+    active = NO;
     self.hidden = !active;
     if (active && !self.displayLink) {
         self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
