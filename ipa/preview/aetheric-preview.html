@@ -1151,7 +1151,7 @@ button { touch-action: manipulation; }
 
 <div id="loader" class="loader-overlay">
   <div id="loaderLoading" class="loader-card"><div class="loader-title">Aetheric</div><div class="spinner"></div><div class="loader-label">Loading API...</div><div class="loader-track"><div class="loader-fill"></div></div></div>
-  <div id="loaderLogin" class="loader-card hidden"><div class="loader-title">Aetheric</div><div class="login-sub">Sign in with Discord to continue</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div id="loginStatus" class="login-status"></div></div>
+  <div id="loaderLogin" class="loader-card hidden"><div class="loader-title">Aetheric</div><div class="login-sub">Sign in with Discord to continue</div><button id="discordCopyBtn" class="discord-btn" type="button">Continue with Discord</button><div id="loginStatus" class="login-status"></div><div id="retryHint" class="login-status hidden" style="cursor:pointer;text-decoration:underline">Taking too long? Try again</div></div>
 </div>
 
 <div id="app" class="app-container" style="opacity:0">
@@ -2317,10 +2317,11 @@ button { touch-action: manipulation; }
     toast("Logged out");
   };
 
-  let loginPoll = 0, loginTicket = "", loginBusy = false;
+  let retryT = 0, loginPoll = 0, loginTicket = "", loginBusy = false;
   const stopLogin = msg => {
     clearInterval(loginPoll); loginPoll = 0; loginTicket = "";
     localStorage.removeItem("aetheric-login-ticket");
+    clearTimeout(retryT); $("retryHint").classList.add("hidden");
     $("discordCopyBtn").disabled = false;
     $("discordCopyBtn").textContent = "Continue with Discord";
     $("loginStatus").textContent = msg || "";
@@ -2361,8 +2362,11 @@ button { touch-action: manipulation; }
   };
   const startPoll = t0 => {
     clearInterval(loginPoll);
+    clearTimeout(retryT);
+    retryT = setTimeout(() => $("retryHint").classList.remove("hidden"), Math.max(0, 1e4 - (Date.now() - t0)));
     loginPoll = setInterval(() => { if (Date.now() - t0 > 3e5) stopLogin("Timed out — try again"); else tryLogin(); }, 2000);
   };
+  $("retryHint").onclick = () => { stopLogin(); $("discordCopyBtn").click(); };
   window.__ahWake = tryLogin;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tryLogin(); });
   addEventListener("focus", tryLogin);
