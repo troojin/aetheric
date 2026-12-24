@@ -69,6 +69,9 @@ static NSString *jq(NSString *s) {
 - (instancetype)init {
     self = [super init];
     self.pending = [NSMutableArray array];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        [self js:@"window.__ahWake&&window.__ahWake()"];
+    }];
     return self;
 }
 

@@ -2320,6 +2320,7 @@ button { touch-action: manipulation; }
   let loginPoll = 0, loginTicket = "", loginBusy = false;
   const stopLogin = msg => {
     clearInterval(loginPoll); loginPoll = 0; loginTicket = "";
+    localStorage.removeItem("aetheric-login-ticket");
     $("discordCopyBtn").disabled = false;
     $("discordCopyBtn").textContent = "Continue with Discord";
     $("loginStatus").textContent = msg || "";
@@ -2341,7 +2342,9 @@ button { touch-action: manipulation; }
         stopLogin();
         revealApp();
       }
-    } catch {}
+    } catch (e) {
+      $("loginStatus").textContent = "Network error, retrying…";
+    }
     loginBusy = false;
   };
   $("discordCopyBtn").onclick = () => {
@@ -2352,12 +2355,29 @@ button { touch-action: manipulation; }
     $("discordCopyBtn").disabled = true;
     $("discordCopyBtn").textContent = "Waiting for Discord…";
     $("loginStatus").textContent = "Finish signing in in your browser";
-    clearInterval(loginPoll);
     const t0 = Date.now();
+    localStorage.setItem("aetheric-login-ticket", JSON.stringify({ t: loginTicket, at: t0 }));
+    startPoll(t0);
+  };
+  const startPoll = t0 => {
+    clearInterval(loginPoll);
     loginPoll = setInterval(() => { if (Date.now() - t0 > 3e5) stopLogin("Timed out — try again"); else tryLogin(); }, 2000);
   };
+  window.__ahWake = tryLogin;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tryLogin(); });
   addEventListener("focus", tryLogin);
+  addEventListener("pageshow", tryLogin);
+  try {
+    const pend = JSON.parse(localStorage.getItem("aetheric-login-ticket") || "null");
+    if (pend && pend.t && Date.now() - pend.at < 3e5 && !localStorage.getItem("aetheric-auth-token")) {
+      loginTicket = pend.t;
+      $("discordCopyBtn").disabled = true;
+      $("discordCopyBtn").textContent = "Waiting for Discord…";
+      $("loginStatus").textContent = "Finish signing in in your browser";
+      startPoll(pend.at);
+      tryLogin();
+    }
+  } catch {}
 
   (async () => {
     const saved = localStorage.getItem("aetheric-auth-token");
