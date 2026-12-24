@@ -1015,7 +1015,7 @@ static int l_request(lua_State *L) {
     gEnvLua.setfield(L, resIdx, "StatusCode");
     gEnvLua.pushstring(L, resp.statusMessage.UTF8String ?: "");
     gEnvLua.setfield(L, resIdx, "StatusMessage");
-    NSData *respData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *respData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
     if (respData && respData.length > 0) {
         gEnvLua.pushlstring(L, static_cast<const char *>(respData.bytes), respData.length);
     } else {
@@ -1050,7 +1050,7 @@ static int l_httpget(lua_State *L) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
         return envRaiseError(L, "HTTP request failed");
     }
-    NSData *bodyData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *bodyData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
     if (bodyData && bodyData.length > 0) {
         gEnvLua.pushlstring(L, static_cast<const char *>(bodyData.bytes), bodyData.length);
     } else {
@@ -1090,7 +1090,7 @@ static int l_httppost(lua_State *L) {
         [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
         return envRaiseError(L, "HTTP request failed");
     }
-    NSData *bodyData = [resp.body dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *bodyData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
     if (bodyData && bodyData.length > 0) {
         gEnvLua.pushlstring(L, static_cast<const char *>(bodyData.bytes), bodyData.length);
     } else {

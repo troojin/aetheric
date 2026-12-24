@@ -1492,6 +1492,9 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
                 }
                 return nil;
             }
+            if (resp.rawBody.length && ![[NSString alloc] initWithData:resp.rawBody encoding:NSUTF8StringEncoding]) {
+                return current;
+            }
             [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Loaded %lu bytes from URL", (unsigned long)resp.body.length]];
             current = resp.body;
             continue;
@@ -1522,6 +1525,9 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
                         *outError = [NSString stringWithFormat:@"HTTP fetch failed (status %ld)", (long)resp.statusCode];
                     }
                     return nil;
+                }
+                if (resp.rawBody.length && ![[NSString alloc] initWithData:resp.rawBody encoding:NSUTF8StringEncoding]) {
+                    return current;
                 }
                 body = resp.body;
                 cache[url] = body;

@@ -1244,11 +1244,13 @@ void AethericCrashReporter::autoSendCrashReport(const std::string &report) {
         if (h == gLastCrashHash) return;
         gLastCrashHash = h;
     }
-    std::thread([report]() {
+    std::thread([report, h]() {
         std::string err;
         if (!AethericCrashReporter::sendCrashReportToWebhook(report, &err)) {
             AETH_LOGW("crash report send failed: %s", err.c_str());
             saveUnsent(report);
+            std::lock_guard<std::mutex> lock(gReportMutex);
+            if (gLastCrashHash == h) gLastCrashHash = 0;
         }
     }).detach();
 }

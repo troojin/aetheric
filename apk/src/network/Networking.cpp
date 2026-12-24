@@ -69,7 +69,7 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
     bool isLoopback = (url.find("://127.0.0.1") != std::string::npos ||
                        url.find("://localhost") != std::string::npos ||
                        url.find("://[::1]") != std::string::npos);
-    int timeoutMs = isLoopback ? 1000 : 8000;
+    int timeoutMs = isLoopback ? 1000 : 20000;
     jstring jMethod = env->NewStringUTF(upperMethod.c_str());
     env->CallVoidMethod(conn, setMethod, jMethod);
     env->CallVoidMethod(conn, setConnTo, timeoutMs);

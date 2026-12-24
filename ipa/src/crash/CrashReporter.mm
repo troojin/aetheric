@@ -796,9 +796,11 @@ static void postWebhookWithAvatar(NSString *report,
                                   NSString *discordUsername,
                                   NSString *discordDisplayName,
                                   NSString *discordUserId,
-                                  NSString *discordAvatarUrl) {
+                                  NSString *discordAvatarUrl,
+                                  void (^done)(BOOL, NSString *)) {
     NSURL *url = [NSURL URLWithString:@"https://api.aethericed.xyz/crash-report"];
     if (!url || report.length == 0) {
+        if (done) done(NO, @"empty report");
         return;
     }
     NSString *trimmedEmbed = report.length > 3800 ? [[report substringToIndex:3800] stringByAppendingString:@"\n..."] : report;
@@ -878,26 +880,33 @@ static void postWebhookWithAvatar(NSString *report,
     NSDictionary *payload = @{@"embeds": embeds};
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) {
+        if (done) done(NO, @"bad payload");
         return;
     }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = 15.0;
+    req.timeoutInterval = 20.0;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     req.HTTPBody = body;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        (void)data;
         NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         BOOL ok = (!error && code >= 200 && code < 300);
+        NSString *why = @"";
         if (!ok) {
+            NSString *b = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+            why = error ? error.localizedDescription : [NSString stringWithFormat:@"HTTP %ld %@", (long)code, b ?: @""];
             [report writeToFile:unsentCrashPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
-        [ModMenuManager showToast:(ok ? @"Crash report sent" : @"Failed to send crash report")];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [ModMenuManager showToast:(ok ? @"Crash report sent" : @"Failed to send crash report")];
+            if (done) done(ok, why);
+        });
     }] resume];
 }
 
-static void sendCrashReportToWebhook(NSString *report) {
+static void sendCrashReportToWebhook(NSString *report, void (^done)(BOOL, NSString *)) {
     if (report.length == 0) {
+        if (done) done(NO, @"empty report");
         return;
     }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -972,16 +981,20 @@ static void sendCrashReportToWebhook(NSString *report) {
     }
 
     dispatch_group_notify(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        postWebhookWithAvatar(report, username, displayName, userId, robloxAvatarUrl, discordUsername, discordDisplayName, discordUserId, discordAvatarUrl);
+        postWebhookWithAvatar(report, username, displayName, userId, robloxAvatarUrl, discordUsername, discordDisplayName, discordUserId, discordAvatarUrl, done);
     });
 }
 
-static void autoSendCrashReport(NSString *report) {
-    if (report.length == 0 || [report isEqualToString:gLastAutoSent]) {
+static void autoSendCrashReport(NSString *report, BOOL force, void (^done)(BOOL, NSString *)) {
+    if (report.length == 0 || (!force && [report isEqualToString:gLastAutoSent])) {
+        if (done) done(YES, @"");
         return;
     }
-    gLastAutoSent = [report copy];
-    sendCrashReportToWebhook(report);
+    NSString *copy = [report copy];
+    sendCrashReportToWebhook(report, ^(BOOL ok, NSString *why) {
+        if (ok) gLastAutoSent = copy;
+        if (done) done(ok, why);
+    });
 }
 
 static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
@@ -1008,10 +1021,18 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
                                             handler:^(__unused UIAlertAction *action) {
         gCrashAlertActive = NO;
         gFreezeWritten = 0;
-        autoSendCrashReport(report);
         if (gCrashPath[0] != '\0') {
             unlink(gCrashPath);
         }
+        autoSendCrashReport(report, YES, ^(BOOL ok, NSString *why) {
+            UIViewController *top = findTopViewController();
+            if (!top) return;
+            UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"Crash report sent" : @"Could not send report")
+                                                                       message:(ok ? @"Thanks, it reached the team." : [NSString stringWithFormat:@"%@\n\nIt will retry on next launch.", why])
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+            [r addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [top presentViewController:r animated:YES completion:nil];
+        });
     }]];
     [vc presentViewController:alert animated:YES completion:nil];
 }
@@ -1217,12 +1238,12 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     NSString *unsent = [NSString stringWithContentsOfFile:unsentCrashPath() encoding:NSUTF8StringEncoding error:nil];
     if (unsent.length > 0) {
         [[NSFileManager defaultManager] removeItemAtPath:unsentCrashPath() error:nil];
-        autoSendCrashReport(unsent);
+        autoSendCrashReport(unsent, NO, nil);
     }
     if (!report || report.length == 0) {
         return;
     }
-    autoSendCrashReport(report);
+    autoSendCrashReport(report, NO, nil);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         tryPresentAlertWithReport(report, 15);
     });

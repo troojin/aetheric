@@ -106,6 +106,7 @@
     resp.statusMessage = @"";
     resp.headers = @{};
     resp.body = @"";
+    resp.rawBody = [NSData data];
 
     NSURL *url = [NSURL URLWithString:urlString ?: @""];
     if (!url) {
@@ -117,7 +118,7 @@
     BOOL isLoopback = ([host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] || [host isEqualToString:@"::1"]);
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = (method.length > 0 ? method.uppercaseString : @"GET");
-    req.timeoutInterval = isLoopback ? 1.0 : 8.0;
+    req.timeoutInterval = isLoopback ? 1.0 : 20.0;
     for (NSString *k in headers) {
         id v = headers[k];
         if ([v isKindOfClass:[NSString class]]) {
@@ -142,6 +143,7 @@
             }
             resp.headers = hdrs;
             if (data.length > 0) {
+                resp.rawBody = data;
                 NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
                 if (!text) {
                     text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
@@ -154,7 +156,18 @@
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isLoopback ? 1 : 10) * NSEC_PER_SEC)));
+    long timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isLoopback ? 1 : 22) * NSEC_PER_SEC)));
+    if (timedOut) {
+        [task cancel];
+        AethericHTTPResponse *fail = [[AethericHTTPResponse alloc] init];
+        fail.success = NO;
+        fail.statusCode = 0;
+        fail.statusMessage = @"Request timed out";
+        fail.headers = @{};
+        fail.body = @"";
+        fail.rawBody = [NSData data];
+        return fail;
+    }
     return resp;
 }
 

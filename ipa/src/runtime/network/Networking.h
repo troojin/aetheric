@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *statusMessage;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *headers;
 @property (nonatomic, copy) NSString *body;
+@property (nonatomic, copy) NSData *rawBody;
 
 @end
 
