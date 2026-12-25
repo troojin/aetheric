@@ -504,7 +504,10 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                 }
                 uint8_t decOp = gAPI.opcodeTable ? gAPI.opcodeTable[encOp] : encOp;
                 codeWords[pc] = (insn & ~0xffu) | static_cast<uint32_t>(decOp);
-                if ((rawOp == LOP_CALLFB || rawOp == LOP_CONSTRUCT) && pc + 1u < sizecode) {
+                if (rawOp == LOP_CALLFB && pc + 1u < sizecode && gAPI.opcodeTable) {
+                    codeWords[pc] = (insn & ~0xffu) | gAPI.opcodeTable[static_cast<uint8_t>(LOP_CALL * 227u)];
+                    codeWords[pc + 1u] = gAPI.opcodeTable[static_cast<uint8_t>(LOP_NOP * 227u)];
+                } else if (rawOp == LOP_CONSTRUCT && pc + 1u < sizecode) {
                     codeWords[pc + 1u] = 0xFFFFFFFFu;
                 }
                 pc += static_cast<uint32_t>(opLen);
@@ -1163,7 +1166,7 @@ static void compileForRobloxCore(CompileJob *job) {
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = 1;
+        compileOptions.optimizationLevel = 0;
         compileOptions.debugLevel = 1;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
