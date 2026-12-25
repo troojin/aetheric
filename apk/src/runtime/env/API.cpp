@@ -845,6 +845,9 @@ static int l_hookmetamethod(lua_State *L) {
 
 static int l_loadstring(lua_State *L) {
     AethericCrashReporter::setBreadcrumb("lua:loadstring");
+    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "expected string");
+    }
     size_t len = 0;
     const char *src = gEnvLua.tolstring(L, 1, &len);
     if (!src) {

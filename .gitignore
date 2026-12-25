@@ -9,3 +9,6 @@ packages/
 
 node_modules/
 .next/
+
+ipa/src/crash/CrashFallback.h
+apk/src/crash/CrashFallback.h

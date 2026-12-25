@@ -1244,6 +1244,7 @@ button { touch-action: manipulation; }
     <div class="modal-title">New script</div>
     <input id="sheetName" class="modal-input" type="text" placeholder="Script name">
     <textarea id="sheetCode" class="modal-textarea" placeholder="-- Lua script"></textarea>
+    <div class="set-row"><div><div class="set-title">Auto-execute</div><div class="set-sub">Run on join, saved in autoexec</div></div><label class="switch"><input id="sheetAuto" type="checkbox"><span class="slider"></span></label></div>
     <div class="modal-btns"><button id="sheetCancel" class="btn-sec">Cancel</button><button id="sheetSave" class="btn-pri">Save</button></div>
   </div></div>
 
@@ -1271,6 +1272,7 @@ button { touch-action: manipulation; }
 (() => {
   const $ = id => document.getElementById(id);
   const IC = {
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
     cloud: '<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>',
     term: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
@@ -1676,6 +1678,8 @@ button { touch-action: manipulation; }
   }), { rootMargin: "160px" });
   const watch = (el, it) => { refs.set(el, it); io.observe(el); };
 
+  const syncAuto = it => postNative({ type: "autoexec", name: it.name, code: it.code, on: !!it.auto });
+
   function rebuildHome() {
     const q = $("homeSearch").value.trim();
     $("homeFilterBar").classList.toggle("show", !!q);
@@ -1690,10 +1694,12 @@ button { touch-action: manipulation; }
       const sub = `${has && (a.g?.name || item.game) ? `<span class="gname">${esc(a.g?.name || item.game)}</span> · ` : ""}${n} line${n === 1 ? "" : "s"}`;
       return `<div class="script-row" data-h="${index}">${has ? artLayer(a) : ""}${has ? iconBox(a, item) : ""}<div class="script-info"><div class="script-name">${esc(item.name)}</div><div class="script-sub">${sub}</div></div>
         <button class="icon-btn sz-40 tint-purple" data-play="${index}" title="Execute">${svg("play")}</button>
+        <button class="icon-btn sz-40${item.auto ? " purple" : ""}" data-auto="${index}" title="Auto-execute">${svg("bolt")}</button>
         <button class="icon-btn sz-40" data-del="${index}" title="Delete">${svg("trash")}</button></div>`;
     }).join("");
     list.querySelectorAll("[data-play]").forEach(b => b.onclick = () => executeSource(savedScripts[+b.dataset.play]?.code));
-    list.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { savedScripts.splice(+b.dataset.del, 1); persist(); rebuildHome(); rebuildHub(); toast("Deleted script"); });
+    list.querySelectorAll("[data-auto]").forEach(b => b.onclick = () => { const it = savedScripts[+b.dataset.auto]; if (!it) return; it.auto = !it.auto; syncAuto(it); persist(); rebuildHome(); toast(it.auto ? "Auto-execute on" : "Auto-execute off"); });
+    list.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { const it = savedScripts[+b.dataset.del]; if (it?.auto) { it.auto = false; syncAuto(it); } savedScripts.splice(+b.dataset.del, 1); persist(); rebuildHome(); rebuildHub(); toast("Deleted script"); });
     list.querySelectorAll(".script-row[data-h]").forEach(r => { const it = savedScripts[+r.dataset.h]; if (it && (it.slug || it.placeId)) watch(r, it); });
   }
 
@@ -1988,7 +1994,7 @@ button { touch-action: manipulation; }
     $("viewerSave").innerHTML = svg(has ? "check" : "bookmark") + (has ? "Saved" : "Save");
   }
   function openSheet(name = "", code = "") {
-    $("sheetName").value = name; $("sheetCode").value = code;
+    $("sheetName").value = name; $("sheetCode").value = code; $("sheetAuto").checked = false;
     $("sheetModal").classList.remove("hidden");
   }
 
@@ -2133,7 +2139,7 @@ button { touch-action: manipulation; }
     const name = $("sheetName").value.trim(), code = $("sheetCode").value;
     if (!name) return toast("Enter a name");
     if (!code.trim()) return toast("Script is empty");
-    savedScripts.unshift({ id: "", name, code }); persist(); rebuildHome(); rebuildHub();
+    const auto = $("sheetAuto").checked; const ns = { id: "", name, code, auto }; savedScripts.unshift(ns); if (auto) syncAuto(ns); persist(); rebuildHome(); rebuildHub();
     $("sheetModal").classList.add("hidden"); toast("Saved to Home");
   };
   $("viewerClose").onclick = () => $("viewerModal").classList.add("hidden");

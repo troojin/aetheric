@@ -437,7 +437,17 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
         }
     }
 
+    {
+        char bc[64];
+        snprintf(bc, sizeof(bc), "ls:deser v=%u protos=%u len=%zu", version, protoCount, len);
+        [AethericCrashReporter setBreadcrumb:bc];
+    }
     for (uint32_t pi = 0; pi < protoCount; pi++) {
+        if ((pi & 7) == 0) {
+            char bp[64];
+            snprintf(bp, sizeof(bp), "ls:proto %u/%u", pi, protoCount);
+            [AethericCrashReporter setBreadcrumb:bp];
+        }
         size_t protoEnd = len;
         if (version >= 12) {
             uint32_t protoBytes = 0;
@@ -789,6 +799,7 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
         outError = "invalid main proto";
         return 1;
     }
+    [AethericCrashReporter setBreadcrumb:"ls:newlclosure"];
     void *mainCl = gAPI.luaFNewLclosure(L, 0, env, protos[mainId]);
     if (!mainCl) {
         outError = "failed to create main closure";
@@ -799,12 +810,15 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
     topTv->value = reinterpret_cast<uint64_t>(mainCl);
     topTv->extra = 0;
     topTv->tt = AETHERIC_LUA_TFUNCTION;
+    [AethericCrashReporter setBreadcrumb:"ls:setcaps"];
     gAPI.setProtoCaps(L, -1, &kFullCapabilities);
+    [AethericCrashReporter setBreadcrumb:"ls:deser_done"];
     return 0;
 }
 
 static int bridgeLoadCompiled(lua_State *L, const char *cname, const std::string &bytecode, std::string &outError) {
     if (!bytecode.empty() && static_cast<uint8_t>(bytecode[0]) > 14 && bytecode.size() < 0x100 && gAPI.luauLoad) {
+        [AethericCrashReporter setBreadcrumb:"ls:luauLoad"];
         int st = gAPI.luauLoad(L, cname, bytecode.data(), bytecode.size(), 0);
         if (st == 0) {
             gAPI.setProtoCaps(L, -1, &kFullCapabilities);
@@ -835,6 +849,11 @@ static int bridgeCompileAndLoad(lua_State *L, const char *source, size_t len, co
     }
     std::string bytecode;
     std::string compileErr;
+    {
+        char bs[64];
+        snprintf(bs, sizeof(bs), "ls:compile len=%zu", len);
+        [AethericCrashReporter setBreadcrumb:bs];
+    }
     if (!compileForRoblox(source, len, bytecode, compileErr)) {
         if (compileErr.empty()) {
             compileErr = "compile error";
@@ -844,6 +863,11 @@ static int bridgeCompileAndLoad(lua_State *L, const char *source, size_t len, co
     }
     const char *cname = (chunkname && chunkname[0]) ? chunkname : "=Aetheric";
     std::string loadErr;
+    {
+        char bb[64];
+        snprintf(bb, sizeof(bb), "ls:compiled bc=%zu b0=%u", bytecode.size(), bytecode.empty() ? 0u : (unsigned)(uint8_t)bytecode[0]);
+        [AethericCrashReporter setBreadcrumb:bb];
+    }
     return bridgeLoadCompiled(L, cname, bytecode, loadErr);
 }
 

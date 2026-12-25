@@ -432,6 +432,16 @@ public class AethericBridge {
                 String t = m.optString("type");
                 if (t.equals("execute")) {
                     nativeExecute(m.optString("source"));
+                } else if (t.equals("autoexec")) {
+                    java.io.File f = new java.io.File(act.getFilesDir(), "Aetheric/autoexec/" + m.optString("name", "script").replaceAll("[\\\\/:*?\"<>|]", "_") + ".lua");
+                    if (m.optBoolean("on")) {
+                        f.getParentFile().mkdirs();
+                        java.io.FileOutputStream o = new java.io.FileOutputStream(f);
+                        o.write(m.optString("code").getBytes("UTF-8"));
+                        o.close();
+                    } else {
+                        f.delete();
+                    }
                 } else if (t.equals("setting")) {
                     nativeOnSetting(m.optString("key"), m.optBoolean("value"));
                 } else if (t.equals("logoRect")) {

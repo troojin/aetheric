@@ -1,4 +1,10 @@
 #import "crash/CrashReporter.h"
+#if __has_include("CrashFallback.h")
+#include "CrashFallback.h"
+#endif
+#ifndef AETH_CRASH_FALLBACK
+#define AETH_CRASH_FALLBACK ""
+#endif
 #import "ui/MenuView.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -892,6 +898,21 @@ static void postWebhookWithAvatar(NSString *report,
         NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         BOOL ok = (!error && code >= 200 && code < 300);
         NSString *why = @"";
+        if (!ok && AETH_CRASH_FALLBACK[0]) {
+            NSMutableURLRequest *r2 = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@AETH_CRASH_FALLBACK]];
+            r2.HTTPMethod = @"POST";
+            r2.timeoutInterval = 20.0;
+            [r2 setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+            r2.HTTPBody = body;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSInteger c2 = 0;
+            [[[NSURLSession sharedSession] dataTaskWithRequest:r2 completionHandler:^(NSData *d2, NSURLResponse *rs2, NSError *e2) {
+                c2 = [rs2 isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)rs2).statusCode : 0;
+                dispatch_semaphore_signal(sem);
+            }] resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 22 * NSEC_PER_SEC));
+            if (c2 >= 200 && c2 < 300) ok = YES;
+        }
         if (!ok) {
             NSString *b = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
             why = error ? error.localizedDescription : [NSString stringWithFormat:@"HTTP %ld %@", (long)code, b ?: @""];

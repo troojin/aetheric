@@ -2,6 +2,7 @@
 #import "ui/MenuView.h"
 #import "ui/MenuHTML.h"
 #import <WebKit/WebKit.h>
+#import "fs/VirtualFS.h"
 
 static NSString *const kShim =
 @"(function(){var H=window.webkit.messageHandlers.aetheric,q={},n=1,of=window.fetch;"
@@ -223,6 +224,12 @@ static NSString *jq(NSString *s) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [ModMenuManager setHTMLMode:on];
         });
+    } else if ([t isEqualToString:@"autoexec"]) {
+        NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
+        NSString *n = [[[NSString stringWithFormat:@"%@", m[@"name"] ?: @""] componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
+        NSString *rel = [NSString stringWithFormat:@"autoexec/%@.lua", n.length ? n : @"script"];
+        if ([m[@"on"] boolValue]) [[AethericVirtualFS shared] writeText:m[@"code"] ?: @"" atRelativePath:rel error:nil];
+        else [[AethericVirtualFS shared] deleteAtRelativePath:rel error:nil];
     } else if ([t isEqualToString:@"http"]) {
         [self http:m];
     }

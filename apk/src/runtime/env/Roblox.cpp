@@ -107,8 +107,8 @@ using FnGetInstancePropsMap = void (*)(PropLookupShared *out, void *inst, void *
 using FnFindPropertyDescriptor = void **(*)(void *map, const std::string_view *name);
 using FnProtectedStringGet = const std::string *(*)(const void *ps);
 using FnLuaSerializerDecompress = std::optional<std::string> (*)(const char *data, size_t len);
-using FnFLogLookupBool = bool (*)(void *registry, const std::string *name, void *a2, int a3, void *outPtr, int a5);
-using FnFLogLookupInt = bool (*)(void *registry, const std::string *name, void *a2, int a3, int *outVal, int a5);
+using FnFLogLookupBool = bool (*)(void *registry, const std::string *name, void *a2, void *a3, void *outPtr, void *a5);
+using FnFLogLookupInt = bool (*)(void *registry, const std::string *name, void *a2, void *a3, int *outVal, void *a5);
 
 static uint32_t sRuntimeInstanceTag = 0;
 
@@ -1563,7 +1563,8 @@ static const char *lookupFFlagTypeAndValue(const char *name, std::string *outVal
         auto lookupInt = reinterpret_cast<FnFLogLookupInt>(envAtRva(off->flogLookupInt));
         int val = 0;
         uint8_t tmp[32] = {};
-        if (lookupInt(registry, &sname, tmp, 0, &val, 0)) {
+        int o3[8] = {}, o5[8] = {};
+        if (lookupInt(registry, &sname, tmp, o3, &val, o5)) {
             if (outVal) {
                 *outVal = std::to_string(val);
             }
@@ -1574,7 +1575,8 @@ static const char *lookupFFlagTypeAndValue(const char *name, std::string *outVal
         auto lookupBool = reinterpret_cast<FnFLogLookupBool>(envAtRva(off->flogLookupBool));
         uint8_t bval = 0;
         uint8_t tmp[32] = {};
-        if (lookupBool(registry, &sname, tmp, 0, &bval, 0)) {
+        int o3[8] = {}, o5[8] = {};
+        if (lookupBool(registry, &sname, tmp, o3, &bval, o5)) {
             if (outVal) {
                 *outVal = bval ? "true" : "false";
             }

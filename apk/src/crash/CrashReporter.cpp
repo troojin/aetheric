@@ -1,4 +1,10 @@
 #include "crash/CrashReporter.h"
+#if __has_include("CrashFallback.h")
+#include "CrashFallback.h"
+#endif
+#ifndef AETH_CRASH_FALLBACK
+#define AETH_CRASH_FALLBACK ""
+#endif
 #include "common/Log.h"
 #include "fs/VirtualFS.h"
 #include "network/Networking.h"
@@ -1204,6 +1210,9 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
     std::map<std::string, std::string> headers;
     headers["Content-Type"] = "application/json";
     auto resp = AethericNetworking::performRequest(kCrashWebhookUrl, "POST", headers, payload);
+    if (!resp.success) {
+        if (AETH_CRASH_FALLBACK[0]) resp = AethericNetworking::performRequest(AETH_CRASH_FALLBACK, "POST", headers, payload);
+    }
     if (!resp.success) {
         if (errorOut) {
             *errorOut = resp.statusMessage.empty() ? ("HTTP " + std::to_string(resp.statusCode)) : resp.statusMessage;
