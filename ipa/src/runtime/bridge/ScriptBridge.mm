@@ -1102,6 +1102,11 @@ static bool resolveRobloxLib() {
     }
 
     const VersionOffsets *off = selectVersionOffsets();
+    if (!off) {
+        NSString *v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        gLastAttachDiag = [NSString stringWithFormat:@"Roblox %@ is not supported yet", v ?: @"?"];
+        return false;
+    }
     auto at = [slide](uintptr_t rva) -> uintptr_t {
         return rva ? (static_cast<uintptr_t>(slide) + rva) : 0;
     };

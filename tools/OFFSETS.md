@@ -1,5 +1,18 @@
 # Updating offsets after a Roblox update
 
+Download the new Roblox ipa/apk, then one command does everything (offsets, build, inject, verify):
+
+    python tools/roblox_update.py --ipa <new.ipa> --apk <new.apk>
+
+It reads the version from the file, maps the offsets from the last build (remembered in `tools/last_roblox.json`),
+runs the shape checks, builds, injects and verifies. Output goes next to the new file as `Roblox-Aetheric.ipa/.apk`.
+It stops with a message if the shape checks fail. Upload to the CDN and commit yourself after.
+Use `--ipa-version` / `--apk-version` if it cant read the version, `--old-ipa` / `--old-apk` to pick another base build.
+
+An unknown Roblox version on iOS no longer falls back to the newest table, it says "not supported yet" instead of crashing.
+
+The manual steps it runs, one platform at a time:
+
 One command per platform. Needs `pip install capstone`.
 
     python tools/update_offsets.py ios <old roblox.ipa> <new roblox.ipa> --version 2.751.1234

@@ -836,7 +836,7 @@ inline const VersionOffsets *findOffsetsForVersion(const char *shortVersion) {
         if (strncmp(shortVersion, "2.748.", 6) == 0) return &kOffsets2748;
         if (strncmp(shortVersion, "2.747.", 6) == 0) return &kOffsets2747;
     }
-    return &kOffsets2750;
+    return nullptr;
 }
 
 }
