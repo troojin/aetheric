@@ -53,7 +53,7 @@ import org.json.JSONObject;
 public class AethericBridge {
     public static boolean sInstalled;
     static Overlay sOverlay;
-    static boolean sVisible = true;
+    static boolean sVisible = false;
     static boolean sGuards;
     static int sStarted;
     static byte[] sIcon;

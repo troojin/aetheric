@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 root = os.path.dirname(os.path.abspath(__file__))
 sdk = os.path.join(os.environ["LOCALAPPDATA"], "Android", "Sdk")
@@ -15,7 +16,11 @@ cls = os.path.join(tmp, "classes")
 os.makedirs(cls)
 subprocess.check_call(["javac", "--release", "8", "-nowarn", "-cp", jar, "-d", cls] + srcs)
 files = glob.glob(os.path.join(cls, "**", "*.class"), recursive=True)
-subprocess.check_call([d8, "--min-api", "21", "--lib", jar, "--output", tmp] + files, shell=True)
+classes_jar = os.path.join(tmp, "classes.jar")
+with zipfile.ZipFile(classes_jar, "w", compression=zipfile.ZIP_STORED) as zf:
+    for f in files:
+        zf.write(f, os.path.relpath(f, cls))
+subprocess.check_call([d8, "--min-api", "21", "--lib", jar, "--output", tmp, classes_jar], shell=True)
 dex = open(os.path.join(tmp, "classes.dex"), "rb").read()
 
 

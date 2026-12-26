@@ -2365,10 +2365,17 @@ static int l_return_empty_table(lua_State *L) {
     return 1;
 }
 
+static std::string sLastClipboard;
+static std::vector<std::string> sTeleportQueue;
+
 static int l_setclipboard(lua_State *L) {
-    const char *s = gEnvLua.tolstring(L, 1, nullptr);
+    size_t len = 0;
+    const char *s = gEnvLua.tolstring(L, 1, &len);
     if (s) {
-        NSString *ns = [NSString stringWithUTF8String:s];
+        os_unfair_lock_lock(&gRobloxLock);
+        sLastClipboard.assign(s, len);
+        os_unfair_lock_unlock(&gRobloxLock);
+        NSString *ns = [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
         if (ns) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [UIPasteboard generalPasteboard].string = ns;
@@ -2376,6 +2383,95 @@ static int l_setclipboard(lua_State *L) {
         }
     }
     return 0;
+}
+
+static int l_getclipboard(lua_State *L) {
+    std::string out;
+    if ([NSThread isMainThread]) {
+        NSString *s = [UIPasteboard generalPasteboard].string;
+        if (s.length > 0 && s.UTF8String) out = s.UTF8String;
+    } else {
+        __block NSString *pb = nil;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            pb = [UIPasteboard generalPasteboard].string;
+        });
+        if (pb.length > 0 && pb.UTF8String) out = pb.UTF8String;
+    }
+    if (out.empty()) {
+        os_unfair_lock_lock(&gRobloxLock);
+        out = sLastClipboard;
+        os_unfair_lock_unlock(&gRobloxLock);
+    }
+    gEnvLua.pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int l_queue_on_teleport(lua_State *L) {
+    size_t len = 0;
+    const char *s = gEnvLua.tolstring(L, 1, &len);
+    if (!s) {
+        return envRaiseError(L, "expected string");
+    }
+    os_unfair_lock_lock(&gRobloxLock);
+    sTeleportQueue.emplace_back(s, len);
+    os_unfair_lock_unlock(&gRobloxLock);
+    return 0;
+}
+
+static int l_clearteleportqueue(lua_State *L) {
+    (void)L;
+    os_unfair_lock_lock(&gRobloxLock);
+    sTeleportQueue.clear();
+    os_unfair_lock_unlock(&gRobloxLock);
+    return 0;
+}
+
+static int l_rconsole_log(lua_State *L) {
+    size_t len = 0;
+    const char *s = gEnvLua.tolstring(L, 1, &len);
+    if (s && len > 0) {
+        NSString *ns = [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+        if (ns) [ModMenuManager appendLog:ns];
+    }
+    return 0;
+}
+
+static int l_getobjects(lua_State *L) {
+    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "expected asset string");
+    }
+    size_t len = 0;
+    const char *asset = gEnvLua.tolstring(L, 1, &len);
+    if (!asset || len == 0) {
+        gEnvLua.createtable(L, 0, 0);
+        return 1;
+    }
+    static const char kGetObjSrc[] =
+        "local id = ... "
+        "local ok, obj = pcall(function() return game:GetService('InsertService'):LoadLocalAsset(id) end) "
+        "if ok and obj then return {obj} end "
+        "return {}";
+    if (gEnvLua.compile_and_load(L, kGetObjSrc, sizeof(kGetObjSrc) - 1, "=getobjects") == 0) {
+        gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+        gEnvLua.pushlstring(L, asset, len);
+        if (envSafePCall(L, 1, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+            return 1;
+        }
+        gEnvLua.settop(L, -2);
+    } else {
+        gEnvLua.settop(L, -2);
+    }
+    gEnvLua.createtable(L, 0, 0);
+    return 1;
+}
+
+static int l_isnetworkowner(lua_State *L) {
+    void **instSp = extractInstanceShared(L, 1);
+    if (!instSp || !instSp[0]) {
+        return envRaiseError(L, "expected BasePart");
+    }
+    gEnvLua.pushboolean(L, 1);
+    return 1;
 }
 
 static void installCClosureHook(lua_State *L, int targetIdx, lua_CFunction wrapper, const char *debugName, int *outOrigRef) {
@@ -2769,6 +2865,14 @@ static const char *const kQueueTeleportAliases[] = {"queueonteleport", "queue_on
 
 void envPumpWebSocketQueue(lua_State *L);
 
+std::vector<std::string> AethericDrainTeleportQueue(void) {
+    os_unfair_lock_lock(&gRobloxLock);
+    std::vector<std::string> out;
+    out.swap(sTeleportQueue);
+    os_unfair_lock_unlock(&gRobloxLock);
+    return out;
+}
+
 void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     gEnvLua.settop(L, envIdx);
 
@@ -2820,6 +2924,7 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envEnsureSubtable(L, envIdx, "Drawing");
     int drawTbl = gEnvLua.gettop(L);
     envRegisterFunction(L, drawTbl, "new", l_drawing_new);
+    envRegisterFunction(L, drawTbl, "clear", l_cleardrawcache);
     envEnsureSubtable(L, drawTbl, "Fonts");
     int fontsTbl = gEnvLua.gettop(L);
     gEnvLua.pushinteger(L, 0);
@@ -2847,10 +2952,10 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "rconsolesettitle", l_noop);
     envRegisterFunction(L, envIdx, "rconsolename", l_noop);
     envRegisterFunction(L, envIdx, "isluau", l_return_true);
-    envRegisterFunction(L, envIdx, "rconsoleprint", l_noop);
-    envRegisterFunction(L, envIdx, "rconsoleinfo", l_noop);
-    envRegisterFunction(L, envIdx, "rconsolewarn", l_noop);
-    envRegisterFunction(L, envIdx, "rconsoleerror", l_noop);
+    envRegisterFunction(L, envIdx, "rconsoleprint", l_rconsole_log);
+    envRegisterFunction(L, envIdx, "rconsoleinfo", l_rconsole_log);
+    envRegisterFunction(L, envIdx, "rconsolewarn", l_rconsole_log);
+    envRegisterFunction(L, envIdx, "rconsoleerror", l_rconsole_log);
     envRegisterFunction(L, envIdx, "rconsoleclear", l_noop);
     envRegisterFunction(L, envIdx, "rconsoleinput", l_return_empty_str);
     envRegisterFunction(L, envIdx, "rconsoledestroy", l_noop);
@@ -2859,7 +2964,7 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "consolecreate", l_noop);
     envRegisterFunction(L, envIdx, "consoledestroy", l_noop);
     envRegisterFunction(L, envIdx, "consoleinput", l_return_empty_str);
-    envRegisterFunction(L, envIdx, "consoleprint", l_noop);
+    envRegisterFunction(L, envIdx, "consoleprint", l_rconsole_log);
     envRegisterFunction(L, envIdx, "consolesettitle", l_noop);
     envRegisterFunction(L, envIdx, "isgameactive", l_return_true);
     envRegisterFunction(L, envIdx, "dumpstring", l_return_empty_str);
@@ -2876,17 +2981,20 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "mousemoverel", l_noop);
     envRegisterFunction(L, envIdx, "mousescroll", l_noop);
     envRegisterFunction(L, envIdx, "setstackhidden", l_noop);
-    envRegisterFunction(L, envIdx, "clearteleportqueue", l_noop);
+    envRegisterFunction(L, envIdx, "clearteleportqueue", l_clearteleportqueue);
     envRegisterFunction(L, envIdx, "decompile", l_return_empty_str);
-    envRegisterFunction(L, envIdx, "getobjects", l_return_empty_table);
+    envRegisterFunction(L, envIdx, "getobjects", l_getobjects);
     envRegisterFunction(L, envIdx, "messagebox", l_noop);
-    envRegisterAliases(L, kQueueTeleportAliases, 3, l_noop);
+    envRegisterAliases(L, kQueueTeleportAliases, 3, l_queue_on_teleport);
     envRegisterFunction(L, envIdx, "setclipboard", l_setclipboard);
     envRegisterFunction(L, envIdx, "toclipboard", l_setclipboard);
     envRegisterFunction(L, envIdx, "setrbxclipboard", l_setclipboard);
+    envRegisterFunction(L, envIdx, "getclipboard", l_getclipboard);
+    envRegisterFunction(L, envIdx, "fromclipboard", l_getclipboard);
+    envRegisterFunction(L, envIdx, "getrbxclipboard", l_getclipboard);
     envRegisterFunction(L, envIdx, "getbspval", l_return_empty_str);
     envRegisterFunction(L, envIdx, "getpcd", l_return_empty_str);
-    envRegisterFunction(L, envIdx, "isnetworkowner", l_return_false);
+    envRegisterFunction(L, envIdx, "isnetworkowner", l_isnetworkowner);
 
     envEnsureSubtable(L, envIdx, "cache");
     int cacheTbl = gEnvLua.gettop(L);
@@ -3044,6 +3152,7 @@ static void ensureRobloxLogCapture(lua_State *L) {
 }
 
 static bool isAntiAfkEnabled(void) {
+    return false;
     NSDictionary *dict = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"aetheric-menu-settings"];
     if (!dict || dict[@"antiAfk"] == nil) {
         return YES;

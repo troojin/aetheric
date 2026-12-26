@@ -1047,7 +1047,7 @@ void compileForRobloxCore(CompileJob *job) {
     try {
         Luau::CompileOptions opts;
         opts.optimizationLevel = 1;
-        opts.debugLevel = 1;
+        opts.debugLevel = 2;
         opts.typeInfoLevel = 0;
         opts.coverageLevel = 0;
 
@@ -1335,6 +1335,15 @@ void populateEnvAPI(uintptr_t base, const VersionOffsets *off) {
             gEnvAPI.pushstring(L, "failed to load bytecode");
         }
         return r;
+    };
+    gEnvAPI.compile_source = [](const char *src, size_t srcLen, void (*cb)(const char *bc, size_t bcLen, void *ud), void *ud) -> int {
+        if (!src || !cb) return 1;
+        std::string bc, err;
+        if (!compileForRoblox(src, srcLen, bc, err)) {
+            return 1;
+        }
+        cb(bc.data(), bc.size(), ud);
+        return 0;
     };
     gEnvAPI.log_message = [](const char *msg) {
         if (msg) ModMenuManager::appendLog(msg);

@@ -126,6 +126,7 @@ struct VersionOffsets {
     uintptr_t flogLookupInt;
     uintptr_t luaSerializerDeserialize;
     uintptr_t luaSerializerDecompress;
+    uintptr_t robloxDelete;
     uintptr_t protectedStringGet;
     uintptr_t contentIdResolvePath;
     uintptr_t toInstance;
@@ -353,6 +354,7 @@ static constexpr VersionOffsets kOffsets2749 = {
     0,
     0,
     0,
+    0,
     0x3,
     0x70,
     0x80,
@@ -540,6 +542,7 @@ static constexpr VersionOffsets kOffsets2750 = {
     0,
     0,
     0x4137088,
+    0x1C07D84,
     0,
     0,
     0x23BC4A4,
@@ -615,7 +618,7 @@ static constexpr VersionOffsets kOffsets2750 = {
     0x18,
     0x30,
     0x40,
-    0x48,
+    0x68,
     0x4C48,
     0x7,
     0x70,

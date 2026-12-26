@@ -1,3 +1,4 @@
+#include <atomic>
 #include "runtime/env/API.h"
 #include "runtime/env/Internal.h"
 #include "common/Log.h"
@@ -28,6 +29,7 @@ namespace {
 struct SavedClosureSnapshot {
     int origRef = 0;
     int hookRef = 0;
+    int hookEnvRef = 0;
     int targetRef = 0;
     uint8_t origIsC = 0;
     uint8_t origNup = 0;
@@ -157,9 +159,28 @@ static int newcclosureEntry(lua_State *L) {
     }
     gEnvLua.insert(L, 1);
     void *funcPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 1);
+    int allowYield = 1;
+    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
+    uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
+    if (!ci || !baseCi || ci <= baseCi) {
+        allowYield = 0;
+    } else {
+        uint8_t *prevCi = ci - off->callInfoStride;
+        auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
+        if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value ||
+            *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(prevFunc->value) + off->closureIsC)) {
+            allowYield = 0;
+        } else {
+            auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
+            auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
+            if (curFunc && prevTop && curFunc >= prevTop) {
+                allowYield = 0;
+            }
+        }
+    }
+    gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, allowYield);
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
+    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
     }
     return gEnvLua.gettop(L);
@@ -244,9 +265,19 @@ static int hookedCClosureEntry(lua_State *L) {
         gEnvStateLock.unlock();
     }
     gEnvLua.getref(L, hookRef);
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TFUNCTION) {
+        gEnvLua.settop(L, -2);
+        if (nc) {
+            gEnvStateLock.lock();
+            gNcSaved[L] = prevNc;
+            gEnvStateLock.unlock();
+            *ncp = nc;
+        }
+        return envRaiseError(L, "hooked closure missing replacement");
+    }
     gEnvLua.insert(L, 1);
     void *funcPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 1);
+    gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 0);
     if (nc) {
         gEnvStateLock.lock();
         gNcSaved[L] = prevNc;
@@ -254,7 +285,7 @@ static int hookedCClosureEntry(lua_State *L) {
         *ncp = nc;
     }
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
+    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
     }
     return gEnvLua.gettop(L);
@@ -576,10 +607,6 @@ static int l_newcclosure(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "expected function");
     }
-    if (gEnvLua.iscfunction(L, 1)) {
-        gEnvLua.pushvalue(L, 1);
-        return 1;
-    }
     const char *dname = "newcclosure";
     if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) {
         dname = gEnvLua.tolstring(L, 2, nullptr);
@@ -670,6 +697,9 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
                 gEnvLua.unref(L, snap.origRef);
                 if (snap.hookRef) {
                     gEnvLua.unref(L, snap.hookRef);
+                }
+                if (snap.hookEnvRef) {
+                    gEnvLua.unref(L, snap.hookEnvRef);
                 }
                 if (snap.targetRef) {
                     gEnvLua.unref(L, snap.targetRef);
@@ -769,7 +799,14 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
             *reinterpret_cast<uint8_t *>(tCl + off->closureNupvalues) = 0;
             *reinterpret_cast<void **>(tCl + off->closureEnv) = envTbl;
             *reinterpret_cast<void **>(tCl + off->closureP) = *reinterpret_cast<void **>(shim + off->closureP);
+            int envRef = gEnvLua.ref(L, -1);
             gEnvLua.settop(L, -2);
+            gEnvStateLock.lock();
+            if (gHookedClosures[tCl].hookEnvRef) {
+                gEnvLua.unref(L, gHookedClosures[tCl].hookEnvRef);
+            }
+            gHookedClosures[tCl].hookEnvRef = envRef;
+            gEnvStateLock.unlock();
         }
     }
 
@@ -840,7 +877,22 @@ static int l_hookmetamethod(lua_State *L) {
         return envRaiseError(L, "metamethod is not a function");
     }
     int origIdx = gEnvLua.gettop(L);
-    return performHookFunction(L, origIdx, 3);
+    int rc = performHookFunction(L, origIdx, 3);
+    if (rc == 1 && strcmp(mm, "__namecall") == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+        auto *retTv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+        uint8_t *retCl = retTv ? reinterpret_cast<uint8_t *>(retTv->value) : nullptr;
+        const auto *off = gEnvLua.offsets;
+        if (retCl && off && retCl[off->closureIsC]) {
+            gEnvLua.pushstring(L, "__namecall");
+            auto *strTv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+            if (strTv && strTv->tt == AETHERIC_LUA_TSTRING && strTv->value) {
+                *reinterpret_cast<void **>(retCl + off->closureDebugname) = reinterpret_cast<void *>(strTv->value);
+                (void)gEnvLua.ref(L, -1);
+            }
+            gEnvLua.settop(L, -2);
+        }
+    }
+    return rc;
 }
 
 static int l_loadstring(lua_State *L) {
@@ -1252,7 +1304,7 @@ static int l_setthreadidentity(lua_State *L) {
 
 static int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.04");
+    gEnvLua.pushstring(L, "2.05");
     return 2;
 }
 
@@ -1539,7 +1591,7 @@ static void getStackRangeAtLevel(lua_State *L, int level, AethericTValue **outBa
         *outCount = 0;
         return;
     }
-    auto *frameBase = *reinterpret_cast<AethericTValue **>(targetCi + 0x10);
+    auto *frameBase = *reinterpret_cast<AethericTValue **>(targetCi + 0x0);
     uint8_t *curCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
     AethericTValue *frameLimit = nullptr;
     if (targetCi == curCi) {
@@ -1902,7 +1954,7 @@ static int othWrapperEntry(lua_State *L) {
     void *funcPtr = gEnvLua.toobject(L, 1);
     gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 1);
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) {
+    if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
     }
     gEnvStateLock.lock();
@@ -1988,7 +2040,7 @@ static const char *const kIsOurThreadAliases[] = {"isourthread"};
 static const char *const kGetCallingScriptAliases[] = {"getcallingscript"};
 static const char *const kIsCClosureAliases[] = {"iscclosure"};
 static const char *const kIsLClosureAliases[] = {"islclosure"};
-static const char *const kIsExecClosureAliases[] = {"isexecutorclosure", "checkclosure", "isourclosure"};
+static const char *const kIsExecClosureAliases[] = {"isexecutorclosure", "checkclosure", "isourclosure", "is_our_closure"};
 static const char *const kIsNewCClosureAliases[] = {"isnewcclosure"};
 static const char *const kCloneFunctionAliases[] = {"clonefunction"};
 static const char *const kNewCClosureAliases[] = {"newcclosure"};
@@ -2011,12 +2063,29 @@ static const char *const kMakeReadOnlyAliases[] = {"makereadonly"};
 static const char *const kMakeWritableAliases[] = {"makewritable"};
 static const char *const kGetNamecallAliases[] = {"getnamecallmethod"};
 static const char *const kSetNamecallAliases[] = {"setnamecallmethod"};
-static const char *const kGetIdentityAliases[] = {"getthreadidentity", "getidentity", "getthreadcontext"};
-static const char *const kSetIdentityAliases[] = {"setthreadidentity", "setidentity", "setthreadcontext"};
+static const char *const kGetIdentityAliases[] = {"getthreadidentity", "getidentity", "getthreadcontext", "get_thread_identity"};
+static const char *const kSetIdentityAliases[] = {"setthreadidentity", "setidentity", "setthreadcontext", "set_thread_identity"};
+static std::atomic<bool> gAethGameLoaded{false};
+
+static int l_aethLoaded(lua_State *L) {
+    (void)L;
+    gAethGameLoaded.store(true);
+    return 0;
+}
+
+static const char *const kAethLoadedAliases[] = {"__aeth_loaded"};
 static const char *const kIdentifyExecutorAliases[] = {"identifyexecutor", "getexecutorname"};
 static const char *const kGetHwidAliases[] = {"gethwid"};
 static const char *const kGetFunctionHashAliases[] = {"getfunctionhash"};
 
+}
+
+bool AethericGameLoaded(void) {
+    return gAethGameLoaded.load();
+}
+
+void AethericResetGameLoaded(void) {
+    gAethGameLoaded.store(false);
 }
 
 bool envHasApi(void) {
@@ -2062,7 +2131,7 @@ int envYieldableCall(lua_State *L, int nargs, int nresults) {
     void *func = top - static_cast<ptrdiff_t>(nargs + 1) * sizeof(AethericTValue);
     gEnvLua.luaD_call(L, func, nresults, 1);
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-    return (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK) ? -1 : 0;
+    return (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) ? -1 : 0;
 }
 
 void envRegisterFunction(lua_State *L, int tableIdx, const char *name, lua_CFunction fn, lua_Continuation cont, int nup) {
@@ -2380,7 +2449,7 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     envRegisterAliases(L, kGetCallingScriptAliases, 1, l_getcallingscript);
     envRegisterAliases(L, kIsCClosureAliases, 1, l_iscclosure);
     envRegisterAliases(L, kIsLClosureAliases, 1, l_islclosure);
-    envRegisterAliases(L, kIsExecClosureAliases, 3, l_isexecutorclosure);
+    envRegisterAliases(L, kIsExecClosureAliases, 4, l_isexecutorclosure);
     envRegisterAliases(L, kIsNewCClosureAliases, 1, l_isnewcclosure);
     envRegisterAliases(L, kCloneFunctionAliases, 1, l_clonefunction);
     envRegisterAliases(L, kNewCClosureAliases, 1, l_newcclosure);
@@ -2403,9 +2472,10 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     envRegisterAliases(L, kMakeWritableAliases, 1, l_makewritable);
     envRegisterAliases(L, kGetNamecallAliases, 1, l_getnamecallmethod);
     envRegisterAliases(L, kSetNamecallAliases, 1, l_setnamecallmethod);
-    envRegisterAliases(L, kGetIdentityAliases, 3, l_getthreadidentity);
-    envRegisterAliases(L, kSetIdentityAliases, 3, l_setthreadidentity);
+    envRegisterAliases(L, kGetIdentityAliases, 4, l_getthreadidentity);
+    envRegisterAliases(L, kSetIdentityAliases, 4, l_setthreadidentity);
     envRegisterAliases(L, kIdentifyExecutorAliases, 2, l_identifyexecutor);
+    envRegisterAliases(L, kAethLoadedAliases, 1, l_aethLoaded);
     envRegisterAliases(L, kGetHwidAliases, 1, l_gethwid);
     envRegisterAliases(L, kGetFunctionHashAliases, 1, l_getfunctionhash);
 

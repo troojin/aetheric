@@ -1606,7 +1606,7 @@ static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, 
         headers["User-Agent"] = "Seliware/1.0";
         headers["Seliware-Fingerprint"] = envPersistentHWID();
     } else {
-        headers["User-Agent"] = "Aetheric/2.04";
+        headers["User-Agent"] = "Aetheric/2.05";
         headers["Aetheric-Fingerprint"] = envPersistentHWID();
     }
     return headers;
@@ -1682,7 +1682,7 @@ int l_request(lua_State *L) {
 
 int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.04");
+    gEnvLua.pushstring(L, "2.05");
     return 2;
 }
 
@@ -1697,8 +1697,8 @@ int l_gethwid(lua_State *L) {
     return 1;
 }
 
-const char *const kB64EncAliases[] = {"base64encode", "base64_encode", "crypt.base64encode", "crypt.base64.encode", "base64.encode"};
-const char *const kB64DecAliases[] = {"base64decode", "base64_decode", "crypt.base64decode", "crypt.base64.decode", "base64.decode"};
+const char *const kB64EncAliases[] = {"base64encode", "base64_encode", "crypt.base64encode", "crypt.base64.encode", "crypt.base64_encode", "base64.encode"};
+const char *const kB64DecAliases[] = {"base64decode", "base64_decode", "crypt.base64decode", "crypt.base64.decode", "crypt.base64_decode", "base64.decode"};
 const char *const kLz4CompAliases[] = {"lz4compress", "crypt.lz4compress"};
 const char *const kLz4DecompAliases[] = {"lz4decompress", "crypt.lz4decompress"};
 const char *const kRequestAliases[] = {"request", "http_request", "http.request", "syn.request"};

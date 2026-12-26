@@ -3,6 +3,7 @@
 #import "ui/MenuView.h"
 #import "fs/VirtualFS.h"
 #import "runtime/bridge/ScriptBridge.h"
+#import "runtime/env/API.h"
 #import "crash/CrashReporter.h"
 
 @implementation AethericMenu
@@ -14,6 +15,7 @@ static BOOL _attachInFlight = NO;
 static NSUInteger _attachGen = 0;
 static NSUInteger _endGen = 0;
 static NSTimer *_healthTimer = nil;
+static BOOL _uiShown = NO;
 
 + (void)stopSessionMonitor {
     if (_healthTimer) {
@@ -39,12 +41,33 @@ static NSTimer *_healthTimer = nil;
                 _attachInFlight = NO;
                 _attachGen++;
                 [ModMenuManager appendLog:@"Connected to Roblox VM"];
+                [self showUIWhenLoaded];
                 [self runAutoexecIfNeeded];
             } else {
                 [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
             }
         }
     }];
+}
+
++ (void)showUIWhenLoaded {
+    if (_uiShown) return;
+    AethericResetGameLoaded();
+    NSString *err = nil;
+    [[AethericScriptBridge shared] executeSource:@"if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) __aeth_loaded()" error:&err];
+    [self pollLoaded:240];
+}
+
++ (void)pollLoaded:(NSInteger)left {
+    if (!_sessionActive || _uiShown) return;
+    if (AethericGameLoaded() || left <= 0) {
+        _uiShown = YES;
+        [ModMenuManager showMenu];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self pollLoaded:left - 1];
+    });
 }
 
 + (void)runAutoexecIfNeeded {
@@ -68,6 +91,14 @@ static NSTimer *_healthTimer = nil;
             [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Autoexec failed (%@): %@", rel, err ?: @"unknown error"]];
         }
     }
+    auto tpQueue = AethericDrainTeleportQueue();
+    for (const auto &tpSrc : tpQueue) {
+        if (tpSrc.empty()) continue;
+        NSString *ns = [[NSString alloc] initWithBytes:tpSrc.data() length:tpSrc.size() encoding:NSUTF8StringEncoding];
+        if (!ns) continue;
+        NSString *err = nil;
+        [[AethericScriptBridge shared] executeSource:ns error:&err];
+    }
 }
 
 + (void)attemptAttachWithRetries:(NSInteger)remaining generation:(NSUInteger)gen {
@@ -80,12 +111,17 @@ static NSTimer *_healthTimer = nil;
         _hasConnectedThisSession = YES;
         [ModMenuManager appendLog:@"Connected to Roblox VM"];
         [self startSessionMonitor];
+        [self showUIWhenLoaded];
         [self runAutoexecIfNeeded];
         return;
     }
     if (remaining <= 0) {
         _attachInFlight = NO;
         [ModMenuManager appendLog:@"Error: Could not connect to Roblox VM (timed out)" fullDetail:[bridge lastAttachDiagnostic]];
+        if (!_uiShown) {
+            _uiShown = YES;
+            [ModMenuManager showMenu];
+        }
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -155,6 +191,7 @@ static NSTimer *_healthTimer = nil;
 + (void)finishSessionEnded {
     [self stopSessionMonitor];
     _sessionActive = NO;
+    _uiShown = NO;
     _autoexecRan = NO;
     _hasConnectedThisSession = NO;
     _attachInFlight = NO;

@@ -1,3 +1,4 @@
+#include <atomic>
 #include "runtime/env/API.h"
 #include "runtime/env/Internal.h"
 #import "crash/CrashReporter.h"
@@ -30,6 +31,7 @@ namespace {
 struct SavedClosureSnapshot {
     int origRef = 0;
     int hookRef = 0;
+    int hookEnvRef = 0;
     int targetRef = 0;
     uint8_t origIsC = 0;
     uint8_t origNup = 0;
@@ -246,6 +248,16 @@ static int hookedCClosureEntry(lua_State *L) {
         os_unfair_lock_unlock(&gEnvStateLock);
     }
     gEnvLua.getref(L, hookRef);
+    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TFUNCTION) {
+        gEnvLua.settop(L, -2);
+        if (nc) {
+            os_unfair_lock_lock(&gEnvStateLock);
+            gNcSaved[L] = prevNc;
+            os_unfair_lock_unlock(&gEnvStateLock);
+            *ncp = nc;
+        }
+        return envRaiseError(L, "hooked closure missing replacement");
+    }
     gEnvLua.insert(L, 1);
     void *funcPtr = gEnvLua.toobject(L, 1);
     gEnvLua.luaD_call(L, funcPtr, AETHERIC_LUA_MULTRET, 1);
@@ -573,10 +585,6 @@ static int l_newcclosure(lua_State *L) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "expected function");
     }
-    if (gEnvLua.iscfunction(L, 1)) {
-        gEnvLua.pushvalue(L, 1);
-        return 1;
-    }
     const char *dname = "newcclosure";
     if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) {
         dname = gEnvLua.tolstring(L, 2, nullptr);
@@ -667,6 +675,9 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
                 gEnvLua.unref(L, snap.origRef);
                 if (snap.hookRef) {
                     gEnvLua.unref(L, snap.hookRef);
+                }
+                if (snap.hookEnvRef) {
+                    gEnvLua.unref(L, snap.hookEnvRef);
                 }
                 if (snap.targetRef) {
                     gEnvLua.unref(L, snap.targetRef);
@@ -766,7 +777,14 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
             *reinterpret_cast<uint8_t *>(tCl + off->closureNupvalues) = 0;
             *reinterpret_cast<void **>(tCl + off->closureEnv) = envTbl;
             *reinterpret_cast<void **>(tCl + off->closureP) = *reinterpret_cast<void **>(shim + off->closureP);
+            int envRef = gEnvLua.ref(L, -1);
             gEnvLua.settop(L, -2);
+            os_unfair_lock_lock(&gEnvStateLock);
+            if (gHookedClosures[tCl].hookEnvRef) {
+                gEnvLua.unref(L, gHookedClosures[tCl].hookEnvRef);
+            }
+            gHookedClosures[tCl].hookEnvRef = envRef;
+            os_unfair_lock_unlock(&gEnvStateLock);
         }
     }
 
@@ -1251,7 +1269,7 @@ static int l_setthreadidentity(lua_State *L) {
 
 static int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.04");
+    gEnvLua.pushstring(L, "2.05");
     return 2;
 }
 
@@ -1986,7 +2004,7 @@ static const char *const kIsOurThreadAliases[] = {"isourthread"};
 static const char *const kGetCallingScriptAliases[] = {"getcallingscript"};
 static const char *const kIsCClosureAliases[] = {"iscclosure"};
 static const char *const kIsLClosureAliases[] = {"islclosure"};
-static const char *const kIsExecClosureAliases[] = {"isexecutorclosure", "checkclosure", "isourclosure"};
+static const char *const kIsExecClosureAliases[] = {"isexecutorclosure", "checkclosure", "isourclosure", "is_our_closure"};
 static const char *const kIsNewCClosureAliases[] = {"isnewcclosure"};
 static const char *const kCloneFunctionAliases[] = {"clonefunction"};
 static const char *const kNewCClosureAliases[] = {"newcclosure"};
@@ -2009,12 +2027,29 @@ static const char *const kMakeReadOnlyAliases[] = {"makereadonly"};
 static const char *const kMakeWritableAliases[] = {"makewritable"};
 static const char *const kGetNamecallAliases[] = {"getnamecallmethod"};
 static const char *const kSetNamecallAliases[] = {"setnamecallmethod"};
-static const char *const kGetIdentityAliases[] = {"getthreadidentity", "getidentity", "getthreadcontext"};
-static const char *const kSetIdentityAliases[] = {"setthreadidentity", "setidentity", "setthreadcontext"};
+static const char *const kGetIdentityAliases[] = {"getthreadidentity", "getidentity", "getthreadcontext", "get_thread_identity"};
+static const char *const kSetIdentityAliases[] = {"setthreadidentity", "setidentity", "setthreadcontext", "set_thread_identity"};
+static std::atomic<bool> gAethGameLoaded{false};
+
+static int l_aethLoaded(lua_State *L) {
+    (void)L;
+    gAethGameLoaded.store(true);
+    return 0;
+}
+
+static const char *const kAethLoadedAliases[] = {"__aeth_loaded"};
 static const char *const kIdentifyExecutorAliases[] = {"identifyexecutor", "getexecutorname"};
 static const char *const kGetHwidAliases[] = {"gethwid"};
 static const char *const kGetFunctionHashAliases[] = {"getfunctionhash"};
 
+}
+
+bool AethericGameLoaded(void) {
+    return gAethGameLoaded.load();
+}
+
+void AethericResetGameLoaded(void) {
+    gAethGameLoaded.store(false);
 }
 
 bool envHasApi(void) {
@@ -2408,7 +2443,7 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     envRegisterAliases(L, kGetCallingScriptAliases, 1, l_getcallingscript);
     envRegisterAliases(L, kIsCClosureAliases, 1, l_iscclosure);
     envRegisterAliases(L, kIsLClosureAliases, 1, l_islclosure);
-    envRegisterAliases(L, kIsExecClosureAliases, 3, l_isexecutorclosure);
+    envRegisterAliases(L, kIsExecClosureAliases, 4, l_isexecutorclosure);
     envRegisterAliases(L, kIsNewCClosureAliases, 1, l_isnewcclosure);
     envRegisterAliases(L, kCloneFunctionAliases, 1, l_clonefunction);
     envRegisterAliases(L, kNewCClosureAliases, 1, l_newcclosure);
@@ -2431,9 +2466,10 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     envRegisterAliases(L, kMakeWritableAliases, 1, l_makewritable);
     envRegisterAliases(L, kGetNamecallAliases, 1, l_getnamecallmethod);
     envRegisterAliases(L, kSetNamecallAliases, 1, l_setnamecallmethod);
-    envRegisterAliases(L, kGetIdentityAliases, 3, l_getthreadidentity);
-    envRegisterAliases(L, kSetIdentityAliases, 3, l_setthreadidentity);
+    envRegisterAliases(L, kGetIdentityAliases, 4, l_getthreadidentity);
+    envRegisterAliases(L, kSetIdentityAliases, 4, l_setthreadidentity);
     envRegisterAliases(L, kIdentifyExecutorAliases, 2, l_identifyexecutor);
+    envRegisterAliases(L, kAethLoadedAliases, 1, l_aethLoaded);
     envRegisterAliases(L, kGetHwidAliases, 1, l_gethwid);
     envRegisterAliases(L, kGetFunctionHashAliases, 1, l_getfunctionhash);
 

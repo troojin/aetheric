@@ -627,7 +627,59 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
             [s rebuildHomeList];
             [s rebuildHubGrid];
         }
+        NSDictionary *tabItem = [items[@"tabs"] isKindOfClass:[NSDictionary class]] ? items[@"tabs"] : nil;
+        NSArray *remoteTabs = [tabItem[@"value"] isKindOfClass:[NSArray class]] ? tabItem[@"value"] : nil;
+        NSString *tabAt = [tabItem[@"updated_at"] isKindOfClass:[NSString class]] ? tabItem[@"updated_at"] : @"";
+        NSString *seenTab = [ud stringForKey:@"aetheric-sync-at-tabs"] ?: @"";
+        BOOL dirtyTab = [ud boolForKey:@"aetheric-sync-dirty-tabs"];
+        if (!remoteTabs || remoteTabs.count == 0) {
+            if (s.executorTextView.text.length > 0) [s cloudPushTabs];
+        } else if (dirtyTab) {
+            [s cloudPushTabs];
+        } else if (![tabAt isEqualToString:seenTab]) {
+            id first = remoteTabs[0];
+            NSString *rc = nil;
+            if ([first isKindOfClass:[NSDictionary class]]) {
+                rc = first[@"code"] ?: first[@"content"];
+            } else if ([first isKindOfClass:[NSString class]]) {
+                rc = first;
+            }
+            if ([rc isKindOfClass:[NSString class]] && s.executorTextView) {
+                s.executorTextView.text = rc;
+                [s updateExecutorEditor];
+                [ud setObject:rc forKey:@"aetheric-menu-exec-code"];
+                [ud setObject:tabAt forKey:@"aetheric-sync-at-tabs"];
+                [ud setBool:NO forKey:@"aetheric-sync-dirty-tabs"];
+            }
+        }
     }];
+}
+
+- (void)cloudPushTabs {
+    NSString *code = self.executorTextView.text ?: @"";
+    NSDictionary *body = @{@"value": @[@{@"id": @"exec-1", @"title": @"Main", @"code": code}]};
+    if (![NSJSONSerialization isValidJSONObject:body]) return;
+    [self cloudRequest:@"PUT" path:@"/sync/tabs" body:body done:^(NSDictionary *r) {
+        NSString *at = r[@"updated_at"];
+        if (![at isKindOfClass:[NSString class]]) return;
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setBool:NO forKey:@"aetheric-sync-dirty-tabs"];
+        [ud setObject:at forKey:@"aetheric-sync-at-tabs"];
+    }];
+}
+
+- (void)cloudMarkTabsDirty {
+    NSString *code = self.executorTextView.text ?: @"";
+    [[NSUserDefaults standardUserDefaults] setObject:code forKey:@"aetheric-menu-exec-code"];
+    if ([self cloudToken].length == 0) return;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"aetheric-sync-dirty-tabs"];
+    static NSInteger tabTicket = 0;
+    NSInteger n = ++tabTicket;
+    NSString *t0 = [self cloudToken];
+    __weak ModMenuViewController *w = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (w && n == tabTicket && [[w cloudToken] isEqualToString:t0]) [w cloudPushTabs];
+    });
 }
 
 - (UIImage *)sfSymbol:(NSString *)name size:(CGFloat)pt {
@@ -2792,6 +2844,7 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
 - (void)textViewDidChange:(UITextView *)textView {
     if (textView == self.executorTextView) {
         [self updateExecutorEditor];
+        [self cloudMarkTabsDirty];
     }
 }
 
@@ -3934,7 +3987,7 @@ static void (^_onRunHandler)(NSString *) = nil;
 }
 
 + (BOOL)htmlMode {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:@"aetheric-html-ui"];
+    return YES;
 }
 
 + (void)setHTMLMode:(BOOL)on {
@@ -3976,6 +4029,13 @@ static void (^_onRunHandler)(NSString *) = nil;
     if (_overlayWindow != nil || [AethericWebMenu active]) return;
     if ([self htmlMode]) {
         [AethericWebMenu setupWithRunHandler:_onRunHandler];
+        NSArray<NSString *> *old = nil;
+        NSMutableArray<NSString *> *lb = ovrLogBuffer();
+        @synchronized (lb) { old = [lb copy]; }
+        for (NSString *l in old) {
+            NSRange r = [l rangeOfString:@"] "];
+            [AethericWebMenu log:(l.length > 0 && [l hasPrefix:@"["] && r.location != NSNotFound) ? [l substringFromIndex:r.location + 2] : l];
+        }
         return;
     }
     @try {

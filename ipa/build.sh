@@ -1,6 +1,6 @@
 set -e
 cd "$(dirname "$0")"
-CL="C:/Users/pierr/AppData/Local/Android/Sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
+CL="C:/Users/pierr/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
 SDK="$PWD/toolchain/sdks/iPhoneOS16.5.sdk"
 L=third_party/luau
 O="$TEMP/ipabuild/o"

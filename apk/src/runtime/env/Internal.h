@@ -12,6 +12,7 @@ static constexpr uint64_t AETHERIC_FULL_CAPS = 0xFFFFFFFFFFFFFFFFULL;
 static constexpr uint8_t AETHERIC_LUA_OK = 0;
 static constexpr uint8_t AETHERIC_LUA_YIELD = 1;
 static constexpr uint8_t AETHERIC_LUA_BREAK = 6;
+static constexpr uint8_t AETHERIC_LUA_BREAK_ALT = 0x7F;
 
 struct AethericTValue {
     uint64_t value;

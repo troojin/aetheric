@@ -3,6 +3,7 @@
 #include "crash/CrashReporter.h"
 #include "fs/VirtualFS.h"
 #include "runtime/bridge/ScriptBridge.h"
+#include "runtime/env/API.h"
 #include "ui/MenuView.h"
 
 #include <atomic>
@@ -30,6 +31,24 @@ void runAutoexecIfNeeded() {
             ModMenuManager::appendLog("Error: Autoexec failed (" + rel + "): " + err);
         }
     }
+    auto tpQueue = AethericDrainTeleportQueue();
+    for (const auto &tpSrc : tpQueue) {
+        if (tpSrc.empty()) continue;
+        std::string err;
+        AethericScriptBridge::shared().executeSource(tpSrc, &err);
+    }
+}
+
+void showUiWhenLoaded(uint64_t gen) {
+    AethericResetGameLoaded();
+    std::string err;
+    AethericScriptBridge::shared().executeSource("if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) __aeth_loaded()", &err);
+    for (int i = 0; i < 240; i++) {
+        if (!gSessionActive.load() || gAttachGen.load() != gen) return;
+        if (AethericGameLoaded()) break;
+        usleep(500000);
+    }
+    if (gSessionActive.load() && gAttachGen.load() == gen) ModMenuManager::setOverlayVisible(true);
 }
 
 void attachRetryWorker(uint64_t gen) {
@@ -44,6 +63,7 @@ void attachRetryWorker(uint64_t gen) {
             AETH_LOGI("attachRetryWorker: attached to Roblox VM at attempt=%d", i + 1);
             ModMenuManager::appendLog("Connected to Roblox VM");
             runAutoexecIfNeeded();
+            showUiWhenLoaded(gen);
             while (gSessionActive.load() && gAttachGen.load() == gen) {
                 usleep(1000000);
                 int health = AethericScriptBridge::shared().checkSessionHealth();
@@ -61,6 +81,7 @@ void attachRetryWorker(uint64_t gen) {
     }
     AETH_LOGE("attachRetryWorker: timed out diag=%s", AethericScriptBridge::shared().lastAttachDiagnostic().c_str());
     ModMenuManager::appendLog("Error: Could not connect to Roblox VM (timed out)");
+    ModMenuManager::setOverlayVisible(true);
 }
 
 }
@@ -95,7 +116,6 @@ void AethericMenu::onSessionStarted() {
     gAutoexecRan.store(false);
     uint64_t gen = ++gAttachGen;
     ModMenuManager::appendLog("System: Joined game session");
-    ModMenuManager::setOverlayVisible(true);
     std::thread([gen]() { attachRetryWorker(gen); }).detach();
 }
 

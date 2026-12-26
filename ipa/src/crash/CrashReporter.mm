@@ -814,7 +814,7 @@ static void postWebhookWithAvatar(NSString *report,
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
-        @{@"name": @"Aetheric", @"value": @"2.04", @"inline": @YES},
+        @{@"name": @"Aetheric", @"value": @"2.05", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
@@ -1221,7 +1221,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         @"kind": kind ?: @"",
         @"error": msg,
         @"platform": @"iOS",
-        @"version": @"2.04",
+        @"version": @"2.05",
         @"roblox_username": [ud stringForKey:@"aetheric-roblox-username"] ?: @"",
         @"roblox_display": [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"",
         @"roblox_id": @([[ud objectForKey:@"aetheric-roblox-userid"] longLongValue]),
