@@ -867,7 +867,8 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
           continue;
         }
         const s = r.items[k], local = load(map[k], []), seen = load("aetheric-sync-at-" + k, "");
-        const dirty = load("aetheric-sync-dirty-" + k, false) || (!seen && local.length > 0);
+        const real = k === "tabs" ? local.some(t => t && t.code) : local.length > 0;
+        const dirty = load("aetheric-sync-dirty-" + k, false) || (!seen && real);
         if (!s) { if (local.length) await push(k); continue; }
         if (dirty) {
           if (k === "scripts" && s.updated_at !== seen) {
@@ -2309,7 +2310,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     setTimeout(revealApp, 500);
   })();
 
-  window.Aetheric = { executeSource: (src, meta) => executeSource(src, meta), toast, appendLog, appendRobloxLog };
+  window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog };
 })();
 </script>
 </body>
