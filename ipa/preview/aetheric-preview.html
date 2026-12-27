@@ -744,6 +744,12 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     <div id="udBy" class="ud-by"></div>
   </div></div>
 
+  <div id="oldModal" class="modal-overlay hidden"><div class="modal-card update" role="dialog">
+    <div class="modal-title">You're outdated</div>
+    <div id="oldText" class="ud-date"></div>
+    <div class="modal-btns"><button id="oldSkip" class="btn-sec">idc, continue</button><button id="oldGo" class="btn-pri">Update</button></div>
+  </div></div>
+
   <div id="filterModal" class="modal-overlay hidden"><div class="modal-card filter">
     <div class="modal-head"><div class="modal-title">Filters</div></div>
     <div id="filterBody" class="filter-body"></div>
@@ -1138,14 +1144,13 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     const special = document.documentElement.dataset.season && DAYS[`${now.getMonth() + 1}-${now.getDate()}`];
     if (part !== helloPart) { helloPart = part; helloMsg = special || HELLOS[part][0]; }
     $("hero").dataset.sky = h >= 5 && h < 8 ? "dawn" : h >= 8 && h < 17 ? "day" : h >= 17 && h < 20 ? "dusk" : "night";
-    const clock = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    if ($("heroClock").textContent !== clock) swapText($("heroClock"), clock);
+    $("heroClock").textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
     loadTemp();
     $("hello").textContent = n ? helloMsg.replace("{name}", () => n) : helloMsg.replace(/,? \{name\}/, "");
     $("helloDate").textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
   }
   let helloMin = -1;
-  setInterval(() => { const m = new Date().getMinutes(); if (m !== helloMin) { helloMin = m; drawHello(); } }, 1000);
+  setInterval(() => { const t = new Date(), m = t.getMinutes(); if (m !== helloMin) { helloMin = m; drawHello(); } else $("heroClock").textContent = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }, 1000);
   function drawUpdates() {
     $("upList").innerHTML = UPDATES.map((u, i) => `<button class="up" type="button" data-up="${i}"><div><div class="up-top"><div class="up-title">${esc(u.title)}${i === 0 && load("aetheric-seen-update", "") !== u.title ? "<i title='New'></i>" : ""}</div><div class="up-date">${esc(runDay(new Date(u.date)))}</div></div><div class="up-text">${esc(u.items.join(" "))}</div></div>${svg("right")}</button>`).join("");
     $("updates").classList.toggle("hidden", !UPDATES.length);
@@ -2311,6 +2316,19 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     } catch {}
     setTimeout(revealApp, 500);
   })();
+
+  const APP_VER = "2.06";
+  const newer = (a, b) => { const x = String(a).split("."), y = String(b).split("."); for (let i = 0; i < 3; i++) { const d = (+x[i] || 0) - (+y[i] || 0); if (d) return d > 0; } return false; };
+  if (nativeBridge) setTimeout(async () => {
+    try {
+      const d = await (await fetch("https://api.aethericed.xyz/version")).json();
+      if (!d.latest || !newer(d.latest, APP_VER) || localStorage.getItem("aetheric-skip-ver") === d.latest) return;
+      $("oldText").textContent = `You're on ${APP_VER} and ${d.latest} is out. Update to get the latest fixes.`;
+      $("oldSkip").onclick = () => { localStorage.setItem("aetheric-skip-ver", d.latest); closeModal($("oldModal")); };
+      $("oldGo").onclick = () => { openUrl("https://docs.aethericed.xyz/download"); closeModal($("oldModal")); };
+      openModal($("oldModal"));
+    } catch {}
+  }, 2500);
 
   window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog };
 })();
