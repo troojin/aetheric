@@ -211,6 +211,7 @@ struct VersionOffsets {
     uint32_t luaStateActivememcat;
     uint32_t globalGcThreshold;
     uint32_t globalGcStopped;
+    uintptr_t luaError;
 };
 
 static constexpr VersionOffsets kOffsets2749 = {
@@ -419,6 +420,7 @@ static constexpr VersionOffsets kOffsets2749 = {
     0x4,
     0x0,
     0x45,
+    0,
 };
 
 static constexpr VersionOffsets kOffsets2750 = {
@@ -627,6 +629,7 @@ static constexpr VersionOffsets kOffsets2750 = {
     0x6,
     0x38,
     0x28,
+    0x31B8140,
 };
 
 inline const VersionOffsets *findOffsetsForVersion(const char *shortVersion) {

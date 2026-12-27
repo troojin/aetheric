@@ -1606,7 +1606,7 @@ static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, 
         headers["User-Agent"] = "Seliware/1.0";
         headers["Seliware-Fingerprint"] = envPersistentHWID();
     } else {
-        headers["User-Agent"] = "Aetheric/2.05";
+        headers["User-Agent"] = "Aetheric/2.06";
         headers["Aetheric-Fingerprint"] = envPersistentHWID();
     }
     return headers;
@@ -1682,7 +1682,7 @@ int l_request(lua_State *L) {
 
 int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.05");
+    gEnvLua.pushstring(L, "2.06");
     return 2;
 }
 
