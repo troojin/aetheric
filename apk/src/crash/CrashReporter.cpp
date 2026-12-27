@@ -62,7 +62,7 @@ struct TrailEntry {
     uint64_t tMs;
     char stage[64];
 };
-static constexpr int kTrailCap = 24;
+static constexpr int kTrailCap = 40;
 TrailEntry gTrail[kTrailCap] = {};
 int gTrailHead = 0;
 int gTrailCount = 0;
@@ -144,6 +144,35 @@ void writeContextFooter(int fd) {
     writeDec(fd, age);
     writeStr(fd, " | IdlePumps: ");
     writeDec(fd, gIdlePumps);
+
+    uint64_t ack = gLastMainAckMs, pump = gLastVmPumpMs;
+    writeStr(fd, "\nForeground: ");
+    writeStr(fd, gInForeground ? "yes" : "no");
+    writeStr(fd, " | InSession: ");
+    writeStr(fd, gInSession ? "yes" : "no");
+    writeStr(fd, " | MainAckAgoMs: ");
+    writeDec(fd, (ack && now >= ack) ? now - ack : 0);
+    writeStr(fd, " | VmPumpAgoMs: ");
+    writeDec(fd, (pump && now >= pump) ? now - pump : 0);
+
+    char st[2048] = {};
+    int sfd = open("/proc/self/status", O_RDONLY);
+    if (sfd >= 0) {
+        (void)read(sfd, st, sizeof(st) - 1);
+        close(sfd);
+        const char *keys[] = {"VmRSS:", "VmSize:", "Threads:"};
+        writeStr(fd, "\nProc:");
+        for (const char *k : keys) {
+            const char *p = strstr(st, k);
+            if (!p) continue;
+            writeStr(fd, " ");
+            while (*p && *p != '\n') {
+                if (*p != '\t') (void)write(fd, p, 1);
+                p++;
+            }
+            writeStr(fd, " |");
+        }
+    }
 
     writeStr(fd, "\nTrail:");
     int start = (gTrailCount < kTrailCap) ? 0 : gTrailHead;
@@ -500,7 +529,9 @@ void readDiscordPrefsFromJni(std::string &tok, std::string &uname, std::string &
     if (attached) vm->DetachCurrentThread();
 }
 
-void writeFreezeReport(const char *kind, uint64_t hangMs) {
+const char *gCheckSrc = "watchdog";
+
+void writeFreezeReport(const char *kind, uint64_t hangMs, uint64_t limitMs) {
     if (!gCrashPath[0] || gCrashHandling) return;
     ensureParentDir(gCrashPath);
     int fd = open(gCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -509,7 +540,11 @@ void writeFreezeReport(const char *kind, uint64_t hangMs) {
     writeStr(fd, kind ? kind : "Hang");
     writeStr(fd, " (");
     writeDec(fd, hangMs);
-    writeStr(fd, "ms)\nBreadcrumb: ");
+    writeStr(fd, "ms, limit ");
+    writeDec(fd, limitMs);
+    writeStr(fd, "ms)\nTrigger: ");
+    writeStr(fd, gCheckSrc);
+    writeStr(fd, "\nBreadcrumb: ");
     writeStr(fd, gBreadcrumb);
     writeStr(fd, "\nLastExec: ");
     writeStr(fd, gLastExec);
@@ -528,7 +563,7 @@ void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs, uint64
     uint64_t mainAck = __atomic_load_n(&gLastMainAckMs, __ATOMIC_RELAXED);
     uint64_t uiHang = (mainAck > 0 && cur > mainAck) ? (cur - mainAck) : 0;
     if (uiHang >= uiThresholdMs) {
-        writeFreezeReport("UI Main Thread Hang", uiHang);
+        writeFreezeReport("UI Main Thread Hang", uiHang, uiThresholdMs);
         return;
     }
     bool inSess = (__atomic_load_n(&gInSession, __ATOMIC_RELAXED) != 0);
@@ -538,7 +573,7 @@ void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs, uint64
     bool inExec = (strncmp(gBreadcrumb, "execute:", 8) == 0 && strcmp(gBreadcrumb, "execute:done") != 0);
     uint64_t lim = inExec ? vmExecThresholdMs : vmIdleThresholdMs;
     if (vmHang >= lim) {
-        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang);
+        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang, lim);
     }
 }
 
@@ -946,7 +981,9 @@ void AethericCrashReporter::setInForeground(bool fg) {
         __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
         rearm();
     } else {
-        checkFreezeState(3000ULL, 4000ULL, 7000ULL);
+        gCheckSrc = "background";
+        checkFreezeState(8000ULL, 9000ULL, 10000ULL);
+        gCheckSrc = "watchdog";
         gInForeground = 0;
         if (gStatePath[0]) {
             unlink(gStatePath);
@@ -970,6 +1007,7 @@ void AethericCrashReporter::setBreadcrumb(const char *stage) {
     uint64_t now = nowMs();
     gStageStartMs = now;
     gIdlePumps = 0;
+    if (strncmp(stage, "whsj:", 5) == 0) return;
     uint64_t rel = (gStartMs && now >= gStartMs) ? (now - gStartMs) : 0;
     gTrail[gTrailHead].tMs = rel;
     snprintf(gTrail[gTrailHead].stage, sizeof(gTrail[gTrailHead].stage), "%s", stage);

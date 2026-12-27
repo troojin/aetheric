@@ -204,6 +204,18 @@ static size_t appendMemoryAndUptime(char *dst, size_t pos, size_t cap) {
     pos = appendU64(dst, pos, cap, gIdlePumpsSinceStage);
     pos = appendStr(dst, pos, cap, "\n");
 
+    uint64_t nm = nowMs();
+    uint64_t ack = gLastMainAckMs, pump = gLastVmPumpMs;
+    pos = appendStr(dst, pos, cap, "Foreground: ");
+    pos = appendStr(dst, pos, cap, gInForeground ? "yes" : "no");
+    pos = appendStr(dst, pos, cap, " | InSession: ");
+    pos = appendStr(dst, pos, cap, gInSession ? "yes" : "no");
+    pos = appendStr(dst, pos, cap, " | MainAckAgoMs: ");
+    pos = appendU64(dst, pos, cap, (ack && nm >= ack) ? nm - ack : 0);
+    pos = appendStr(dst, pos, cap, " | VmPumpAgoMs: ");
+    pos = appendU64(dst, pos, cap, (pump && nm >= pump) ? nm - pump : 0);
+    pos = appendStr(dst, pos, cap, "\n");
+
     task_vm_info_data_t vmInfo = {};
     mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vmInfo), &vmCount) == KERN_SUCCESS) {
@@ -325,7 +337,7 @@ static void clearStageFile(void) {
     }
 }
 
-static void writeFreezeReport(const char *kind, uint64_t hangMs) {
+static void writeFreezeReport(const char *kind, uint64_t hangMs, uint64_t limitMs) {
     if (gCrashPath[0] == '\0' || gCrashHandling) {
         return;
     }
@@ -338,6 +350,8 @@ static void writeFreezeReport(const char *kind, uint64_t hangMs) {
     pos = appendStr(buf, pos, cap, kind ? kind : "Hang");
     pos = appendStr(buf, pos, cap, " (");
     pos = appendU64(buf, pos, cap, hangMs);
+    pos = appendStr(buf, pos, cap, "ms, limit ");
+    pos = appendU64(buf, pos, cap, limitMs);
     pos = appendStr(buf, pos, cap, "ms)\nBreadcrumb: ");
     pos = appendStr(buf, pos, cap, gBreadcrumb);
     pos = appendStr(buf, pos, cap, "\nLastExec: ");
@@ -363,7 +377,7 @@ static void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs,
     uint64_t mainAck = __atomic_load_n(&gLastMainAckMs, __ATOMIC_RELAXED);
     uint64_t uiHang = (mainAck > 0 && cur > mainAck) ? (cur - mainAck) : 0;
     if (uiHang >= uiThresholdMs) {
-        writeFreezeReport("UI Main Thread Hang", uiHang);
+        writeFreezeReport("UI Main Thread Hang", uiHang, uiThresholdMs);
         return;
     }
     bool inSess = (__atomic_load_n(&gInSession, __ATOMIC_RELAXED) != 0);
@@ -375,7 +389,7 @@ static void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs,
     bool inExec = (strncmp(gBreadcrumb, "execute:", 8) == 0 && strcmp(gBreadcrumb, "execute:done") != 0);
     uint64_t lim = inExec ? vmExecThresholdMs : vmIdleThresholdMs;
     if (vmHang >= lim) {
-        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang);
+        writeFreezeReport(inExec ? "Script Execution Hang" : "Roblox VM Hang", vmHang, lim);
     }
 }
 
