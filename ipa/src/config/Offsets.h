@@ -209,6 +209,8 @@ struct VersionOffsets {
     uint32_t luaStateActivememcat;
     uint32_t globalGcThreshold;
     uint32_t globalGcStopped;
+    uintptr_t robloxDelete;
+    uintptr_t luaError;
 };
 
 static constexpr VersionOffsets kOffsets2750 = {
@@ -264,7 +266,7 @@ static constexpr VersionOffsets kOffsets2750 = {
     0x18B0148,
     0x18B0168,
     0x18B03B4,
-    0x18B0448,
+    0x18B0458,
     0x18B05A0,
     0x18B0620,
     0x18B0774,
@@ -406,7 +408,7 @@ static constexpr VersionOffsets kOffsets2750 = {
     0x18,
     0x78,
     0x40,
-    0x48,
+    0x68,
     0x620,
     0x7,
     0x70,
@@ -415,6 +417,8 @@ static constexpr VersionOffsets kOffsets2750 = {
     0x6,
     0x30,
     0x28,
+    0x2BE6E0C,
+    0x18AF6CC,
 };
 
 static constexpr VersionOffsets kOffsets2748 = {
@@ -621,6 +625,8 @@ static constexpr VersionOffsets kOffsets2748 = {
     0x4,
     0x30,
     0x59,
+    0x0,
+    0x0,
 };
 
 static constexpr VersionOffsets kOffsets2747 = {
@@ -827,6 +833,8 @@ static constexpr VersionOffsets kOffsets2747 = {
     0x4,
     0x30,
     0x59,
+    0x0,
+    0x0,
 };
 
 

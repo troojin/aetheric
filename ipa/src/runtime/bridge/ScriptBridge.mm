@@ -1055,6 +1055,17 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     gEnvAPI.newLstr = reinterpret_cast<decltype(gEnvAPI.newLstr)>(at(off->luaSNewLstr));
     gEnvAPI.set_proto_caps = bridgeSetProtoCaps;
     gEnvAPI.compile_and_load = bridgeCompileAndLoad;
+    gEnvAPI.compile_source = [](const char *src, size_t srcLen, void (*cb)(const char *bc, size_t bcLen, void *ud), void *ud) -> int {
+        if (!src || !cb) return 1;
+        std::string bc;
+        std::string err;
+        if (!compileForRoblox(src, srcLen, bc, err)) {
+            return 1;
+        }
+        cb(bc.data(), bc.size(), ud);
+        return 0;
+    };
+    gEnvAPI.lua_error = reinterpret_cast<decltype(gEnvAPI.lua_error)>(at(off->luaError));
     gEnvAPI.task_spawn = reinterpret_cast<decltype(gEnvAPI.task_spawn)>(at(off->taskSpawn));
     gEnvAPI.sandbox_thread = reinterpret_cast<decltype(gEnvAPI.sandbox_thread)>(at(off->sandboxThread));
     gEnvAPI.get_identity = bridgeGetIdentity;
@@ -1166,8 +1177,8 @@ static void compileForRobloxCore(CompileJob *job) {
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = 0;
-        compileOptions.debugLevel = 1;
+        compileOptions.optimizationLevel = 1;
+        compileOptions.debugLevel = 2;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
 
