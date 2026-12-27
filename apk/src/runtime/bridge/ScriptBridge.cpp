@@ -1162,6 +1162,34 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
         return current;
     }
 
+    std::vector<std::string> urls;
+    for (auto it = begin; it != end; ++it) {
+        std::string u = (*it)[1].str();
+        if (cache.find(u) == cache.end() && std::find(urls.begin(), urls.end(), u) == urls.end()) {
+            urls.push_back(u);
+        }
+    }
+    if (urls.size() > 1) {
+        std::vector<std::string> bodies(urls.size());
+        std::vector<std::thread> ts;
+        for (size_t i = 0; i < urls.size(); i++) {
+            ts.emplace_back([&urls, &bodies, i]() {
+                AethericHTTPResponse r = AethericNetworking::performRequest(urls[i], "GET", {}, "");
+                if (r.success && !r.body.empty()) {
+                    bodies[i] = r.body;
+                }
+            });
+        }
+        for (auto &t : ts) {
+            t.join();
+        }
+        for (size_t i = 0; i < urls.size(); i++) {
+            if (!bodies[i].empty()) {
+                cache[urls[i]] = bodies[i];
+            }
+        }
+    }
+
     size_t lastPos = 0;
     for (auto it = begin; it != end; ++it) {
         const std::smatch &m = *it;

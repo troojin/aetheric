@@ -1212,7 +1212,7 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
 
     std::string desc = "```text\n" + clipped + "\n```";
     std::string fields = "[{\"name\":\"Roblox Account\",\"value\":\"" + jsonEscape(rbxFieldVal) + "\",\"inline\":false},"
-                         "{\"name\":\"Aetheric\",\"value\":\"2.06\",\"inline\":true},"
+                         "{\"name\":\"Aetheric\",\"value\":\"2.07\",\"inline\":true},"
                          "{\"name\":\"Platform\",\"value\":\"Android\",\"inline\":true}]";
     std::string crashEmbed = "{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
         jsonEscape(desc) + "\",\"color\":15548997,\"fields\":" + fields + authorBlock + thumbBlock + "}";
@@ -1340,7 +1340,7 @@ void AethericCrashReporter::reportExecError(const std::string &kind, const std::
     }
     std::string script = gLastExec;
     std::string body = "{\"kind\":\"" + jsonEscape(kind) + "\",\"error\":\"" + jsonEscape(msg) +
-        "\",\"platform\":\"Android\",\"version\":\"2.06\",\"roblox_username\":\"" + jsonEscape(uname) +
+        "\",\"platform\":\"Android\",\"version\":\"2.07\",\"roblox_username\":\"" + jsonEscape(uname) +
         "\",\"roblox_display\":\"" + jsonEscape(dname) + "\",\"roblox_id\":" + std::to_string(uid) +
         ",\"discord_username\":\"" + jsonEscape(dUser) + "\",\"discord_id\":\"" + jsonEscape(dId) +
         "\",\"script_preview\":\"" + jsonEscape(script) + "\"}";

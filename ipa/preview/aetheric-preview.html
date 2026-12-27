@@ -765,6 +765,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 <script>
 (() => {
   const UPDATES = [
+    { date: "2026-12-27T14:00-05:00", title: "Update 2.07", items: ["Fixed an iOS crash right after running a script.", "Fixed the game freezing on iOS when executing a script.", "Scripts that download several files now load them at the same time, so they start faster.", "Added an outdated version card with an \"idc, continue\" option.", "Fixed the false freeze report on Android after rejoining.", "The home clock now shows seconds.", "Continue with Discord now copies the sign-in link in case your browser doesn't open.", "Crash reports now include more detail so issues can be fixed faster."] },
     { date: "2026-12-26T22:50-05:00", title: "Update 2.06", items: ["Signing in with Discord no longer reopens the app. Finish in the browser, switch back, and you're signed in.", "Fixed sign-in getting stuck on \"Waiting for Discord\", and Try again now works.", "Fixed the app freezing when coming back from the Discord sign-in.", "iOS crash and freeze fixes.", "New docs with more guides."] },
     { date: "2026-12-26T13:30-05:00", title: "Update 2.05", items: ["iOS now uses the new menu by default.", "The menu now opens only after the game has fully loaded.", "Anti-AFK now runs as a script.", "Scripts, tabs and last executed now sync between your devices.", "Run history no longer lists the same script twice.", "Fixed a new device overwriting your saved tabs.", "Fixed the menu not showing and hiding on Android.", "Shorter timeouts on script web requests to reduce freezing.", "Updates now only show the last 14 days.", "Note: iOS still crashes and freezes. I'm working on fixing it and will announce when it's finished."] },
     { date: "2026-12-23T17:10-05:00", title: "Update 2.04", items: ["Fixed Drawing library.", "Fixed hookmetamethod and getnamecallmethod.", "Fixed getconnections.", "Fixed number arguments on iOS.", "Fixed debug.getstack and debug.setstack.", "iOS now keeps running in the background.", "Added optional new menu on iOS.", "Added log out and signed-in account display.", "Added more console and clipboard aliases."] },
@@ -2264,10 +2265,12 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     const rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
     loginTicket = Array.from(rnd, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
     const devId = encodeURIComponent(window.__AETHERIC_DEVICE_ID__ || "unknown");
-    window.open(`https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=app&ticket=${loginTicket}`);
+    const url = `https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=app&ticket=${loginTicket}`;
+    window.open(url);
+    if (nativeBridge) postNative({ type: "copyText", text: url });
     $("discordCopyBtn").disabled = true;
     $("discordCopyBtn").textContent = "Waiting for Discord…";
-    $("loginStatus").textContent = "Finish signing in in your browser";
+    $("loginStatus").textContent = "Finish signing in in your browser. Nothing opened? The link is copied, paste it in any browser.";
     const t0 = Date.now();
     localStorage.setItem("aetheric-login-ticket", JSON.stringify({ t: loginTicket, at: t0 }));
     startPoll(t0);
@@ -2317,7 +2320,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     setTimeout(revealApp, 500);
   })();
 
-  const APP_VER = "2.06";
+  const APP_VER = "2.07";
   const newer = (a, b) => { const x = String(a).split("."), y = String(b).split("."); for (let i = 0; i < 3; i++) { const d = (+x[i] || 0) - (+y[i] || 0); if (d) return d > 0; } return false; };
   if (nativeBridge) setTimeout(async () => {
     try {

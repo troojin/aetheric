@@ -1304,7 +1304,7 @@ static int l_setthreadidentity(lua_State *L) {
 
 static int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.06");
+    gEnvLua.pushstring(L, "2.07");
     return 2;
 }
 

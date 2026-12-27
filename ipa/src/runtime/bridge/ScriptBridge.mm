@@ -1553,6 +1553,28 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
         NSMutableDictionary<NSString *, NSString *> *cache = [NSMutableDictionary dictionary];
         NSMutableString *rewritten = [current mutableCopy];
         [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
+        NSMutableSet<NSString *> *urls = [NSMutableSet set];
+        for (NSTextCheckingResult *m in matches) {
+            if (m.numberOfRanges >= 2) {
+                [urls addObject:[current substringWithRange:[m rangeAtIndex:1]]];
+            }
+        }
+        if (urls.count > 1) {
+            NSLock *cl = [[NSLock alloc] init];
+            dispatch_group_t grp = dispatch_group_create();
+            dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+            for (NSString *u in urls) {
+                dispatch_group_async(grp, q, ^{
+                    AethericHTTPResponse *r = [AethericNetworking performRequestWithURL:u method:@"GET" headers:nil body:nil];
+                    if (r.success && r.body && (!r.rawBody.length || [[NSString alloc] initWithData:r.rawBody encoding:NSUTF8StringEncoding])) {
+                        [cl lock];
+                        cache[u] = r.body;
+                        [cl unlock];
+                    }
+                });
+            }
+            dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+        }
         for (NSInteger idx = static_cast<NSInteger>(matches.count) - 1; idx >= 0; idx--) {
             NSTextCheckingResult *m = matches[static_cast<NSUInteger>(idx)];
             if (m.numberOfRanges < 2) {
@@ -1669,8 +1691,11 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
     bool hasNext = false;
     lua_State *L = nullptr;
     void *sc = nullptr;
+    if (!os_unfair_lock_trylock(&gBridgeLock)) {
+        return res;
+    }
     {
-        ScopedUnfairLock lock(&gBridgeLock);
+        struct Unlock { ~Unlock() { os_unfair_lock_unlock(&gBridgeLock); } } unlock;
         if (!gAttached || job != gHookedJob) {
             return res;
         }
@@ -1700,11 +1725,11 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         ensureEnvRegistered(L, sc);
         [AethericCrashReporter setBreadcrumb:"whsj:pump_frame"];
         AethericPumpEnvFrame(L);
-        if (hasNext) {
-            executeOneOnVMThread(L, std::move(nextScript));
-        }
-        [AethericCrashReporter setBreadcrumb:"whsj:idle"];
     }
+    if (hasNext) {
+        executeOneOnVMThread(L, std::move(nextScript));
+    }
+    [AethericCrashReporter setBreadcrumb:"whsj:idle"];
     gInExec = false;
     return res;
 }
