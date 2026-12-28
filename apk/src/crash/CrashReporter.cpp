@@ -138,7 +138,7 @@ void writeContextFooter(int fd) {
     uint64_t now = nowMs();
     uint64_t up = (gStartMs && now >= gStartMs) ? (now - gStartMs) : 0;
     uint64_t age = (gStageStartMs && now >= gStageStartMs) ? (now - gStageStartMs) : 0;
-    writeStr(fd, "\nUptimeMs: ");
+    writeStr(fd, "\nBuild: 2.07\nUptimeMs: ");
     writeDec(fd, up);
     writeStr(fd, " | StageAgeMs: ");
     writeDec(fd, age);

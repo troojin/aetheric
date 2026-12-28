@@ -196,6 +196,7 @@ static size_t appendMemoryAndUptime(char *dst, size_t pos, size_t cap) {
     uint64_t now = nowNs();
     uint64_t upMs = gStartNs ? (now - gStartNs) / 1000000ULL : 0;
     uint64_t stageAgeMs = gLastStageNs ? (now - gLastStageNs) / 1000000ULL : 0;
+    pos = appendStr(dst, pos, cap, "Build: 2.07\n");
     pos = appendStr(dst, pos, cap, "UptimeMs: ");
     pos = appendU64(dst, pos, cap, upMs);
     pos = appendStr(dst, pos, cap, " | StageAgeMs: ");

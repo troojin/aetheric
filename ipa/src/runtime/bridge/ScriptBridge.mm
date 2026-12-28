@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
 #import <os/lock.h>
+#include <atomic>
 #import <pthread.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -123,6 +124,7 @@ static lua_State *gGlobalState = nullptr;
 static bool gAttached = false;
 static bool gPendingRetryScheduled = false;
 static __thread bool gInExec = false;
+static std::atomic<bool> gExecBusy{false};
 
 static bool isPlausiblePtr(uintptr_t p) {
     uintptr_t stripped = p & 0x00FFFFFFFFFFFFFFULL;
@@ -1720,6 +1722,8 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
     }
 
     gInExec = true;
+    gExecBusy.store(true);
+    struct Reset { ~Reset() { gInExec = false; gExecBusy.store(false); } } reset;
     @autoreleasepool {
         [AethericCrashReporter setBreadcrumb:"whsj:register_env"];
         ensureEnvRegistered(L, sc);
@@ -1730,7 +1734,6 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         executeOneOnVMThread(L, std::move(nextScript));
     }
     [AethericCrashReporter setBreadcrumb:"whsj:idle"];
-    gInExec = false;
     return res;
 }
 
@@ -1901,6 +1904,9 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
 }
 
 - (NSInteger)checkSessionHealth {
+    if (gExecBusy.load()) {
+        return 1;
+    }
     ScopedUnfairLock lock(&gBridgeLock);
     if (!resolveRobloxLib()) {
         return 0;

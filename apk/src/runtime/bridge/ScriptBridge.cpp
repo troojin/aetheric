@@ -1883,6 +1883,14 @@ void AethericScriptBridge::onStep(void *job) {
     }
 
     gInExec = true;
+    struct Reset {
+        ~Reset() {
+            std::lock_guard<std::mutex> lock(gBridgeLock);
+            gExecBusy = false;
+            gLastGameStepMs = nowSteadyMs();
+            gInExec = false;
+        }
+    } reset;
     AethericCrashReporter::setBreadcrumb("whsj:register_env");
     ensureEnvRegistered(L, sc);
     AethericCrashReporter::setBreadcrumb("whsj:pump_frame");
@@ -1890,11 +1898,5 @@ void AethericScriptBridge::onStep(void *job) {
     if (hasNextScript) {
         executeOneOnVMThread(L, nextScript);
     }
-    {
-        std::lock_guard<std::mutex> lock(gBridgeLock);
-        gExecBusy = false;
-        gLastGameStepMs = nowSteadyMs();
-    }
     AethericCrashReporter::setBreadcrumb("whsj:idle");
-    gInExec = false;
 }
