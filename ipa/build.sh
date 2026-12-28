@@ -8,7 +8,7 @@ mkdir -p "$O"
 objs=""
 for f in $(find src -name "*.mm"); do
   o="$O/$(echo $f | tr '/' '_').o"
-  "$CL" -target arm64-apple-ios14.0 -isysroot "$SDK" -I toolchain/include -F "$SDK/System/Cryptexes/OS/System/Library/Frameworks" -I src -I $L/Common/include -I $L/Ast/include -I $L/Bytecode/include -I $L/Compiler/include -fobjc-arc -std=c++17 -O2 -x objective-c++ -c "$f" -o "$o" &
+  "$CL" -target arm64-apple-ios14.0 -isysroot "$SDK" -I toolchain/include -F "$SDK/System/Cryptexes/OS/System/Library/Frameworks" -I src -I $L/Common/include -I $L/Ast/include -I $L/Bytecode/include -I $L/Compiler/include -fobjc-arc -fobjc-arc-exceptions -std=c++17 -O2 -x objective-c++ -c "$f" -o "$o" &
   objs="$objs $o"
 done
 wait

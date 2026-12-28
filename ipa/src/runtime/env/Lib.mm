@@ -685,6 +685,9 @@ static NSString *luaStringToRelPath(lua_State *L, int idx) {
         return nil;
     }
     NSString *raw = [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+    if (!raw) {
+        raw = [[NSString alloc] initWithBytes:s length:len encoding:NSISOLatin1StringEncoding];
+    }
     return [raw stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
 }
 
@@ -1238,7 +1241,7 @@ static int httpCont(lua_State *L, int status) {
 static int runHttpJob(lua_State *L, HttpJob &j) {
     if (envCanYield(L)) {
         if (gHttpWaitRef == 0) {
-            prepareHttpWait(L);
+            prepareHttpWait(gEnvLua.base_state ? gEnvLua.base_state : L);
         }
         if (gHttpWaitRef != 0) {
             int id = startHttpJob(j);

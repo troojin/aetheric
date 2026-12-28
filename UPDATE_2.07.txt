@@ -1,0 +1,12 @@
+# Update 2.07
+
+- Fixed an iOS crash right after running a script.
+- Fixed the game freezing on iOS when executing a script.
+- Scripts that download several files now load them at the same time, so they start faster.
+- Added an outdated version card with an "idc, continue" option.
+- Fixed the false freeze report on Android after rejoining.
+- The home clock now shows seconds.
+- Continue with Discord now copies the sign-in link in case your browser doesn't open.
+- Crash reports now include more detail so issues can be fixed faster.
+
+-# @everyone

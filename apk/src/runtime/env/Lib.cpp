@@ -1642,9 +1642,14 @@ int envCanYield(lua_State *L) {
     if (!ci || !baseCi || ci <= baseCi) return 0;
     uint8_t *prevCi = ci - off->callInfoStride;
     auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
-    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value ||
-        *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(prevFunc->value) + off->closureIsC)) {
+    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
         return 0;
+    }
+    uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
+    if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
+        if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
+            return 0;
+        }
     }
     auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
     auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
@@ -1865,7 +1870,7 @@ int startHttpJob(const HttpJob &j) {
 
 int runHttpJob(lua_State *L, const HttpJob &j) {
     if (envCanYield(L)) {
-        if (gHttpWaitRef == 0) prepareHttpWait(L);
+        if (gHttpWaitRef == 0) prepareHttpWait(gEnvLua.base_state ? gEnvLua.base_state : L);
         if (gHttpWaitRef != 0) {
             int id = startHttpJob(j);
             gEnvLua.settop(L, 0);

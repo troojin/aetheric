@@ -1179,8 +1179,8 @@ static void compileForRobloxCore(CompileJob *job) {
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = 1;
-        compileOptions.debugLevel = 2;
+        compileOptions.optimizationLevel = job->len > 131072 ? 0 : 1;
+        compileOptions.debugLevel = job->len > 131072 ? 1 : 2;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
 

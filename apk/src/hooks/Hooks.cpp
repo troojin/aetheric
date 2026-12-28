@@ -82,7 +82,6 @@ uint64_t hook_whsj_step(void *job, const void *stats) {
     logJobIfNew(job, stats);
     FnWHSJStep orig = gOrigWhsjStep;
     uint64_t res = orig ? orig(job, stats) : 0;
-    AethericCrashReporter::noteWhsjPump();
     if (job) {
         AethericScriptBridge::shared().onStep(job);
     }

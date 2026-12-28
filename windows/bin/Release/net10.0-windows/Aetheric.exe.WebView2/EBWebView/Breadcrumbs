@@ -69,3 +69,57 @@
 0:00:02 Tab1 StartNav3 #renderer-script #link
 0:00:02 Tab1 FinishNav3
 0:00:28 Widget Closed: TooltipAura
+3:08:43 Memory Pressure: Moderate
+3:08:47 Memory Pressure: None
+3:33:20 Memory Pressure: Moderate
+3:33:30 Memory Pressure: Moderate
+3:33:34 Memory Pressure: None
+3:33:40 Memory Pressure: Moderate
+3:33:42 Memory Pressure: None
+3:33:44 Memory Pressure: Moderate
+3:33:46 Memory Pressure: None
+3:33:56 Memory Pressure: Moderate
+3:34:02 Memory Pressure: None
+3:34:42 Memory Pressure: Critical
+3:34:44 Memory Pressure: Moderate
+3:34:46 Memory Pressure: Critical
+3:34:50 Memory Pressure: Moderate
+3:35:00 Memory Pressure: Moderate
+3:35:10 Memory Pressure: Moderate
+3:35:17 Memory Pressure: None
+3:35:23 Memory Pressure: Moderate
+3:35:33 Memory Pressure: Moderate
+3:35:41 Memory Pressure: None
+3:35:43 Memory Pressure: Moderate
+3:35:47 Memory Pressure: None
+3:35:53 Memory Pressure: Moderate
+3:35:55 Memory Pressure: None
+3:35:59 Memory Pressure: Moderate
+3:36:09 Memory Pressure: Moderate
+3:36:15 Memory Pressure: None
+3:36:17 Memory Pressure: Moderate
+3:36:21 Memory Pressure: None
+3:36:23 Memory Pressure: Moderate
+3:36:31 Memory Pressure: None
+3:36:41 Memory Pressure: Moderate
+3:36:51 Memory Pressure: Moderate
+3:36:53 Memory Pressure: None
+3:42:22 Microsoft.Shutdown.OnWindowClosing
+3:42:22 Microsoft.UnloadController.IsUnclosableApp_IsNotWebApp
+3:42:22 Microsoft.UnloadController.HasCompletedUnloadProcessing_False
+3:42:22 Microsoft.Shutdown.OnWindowClosing_NotifyBrowserCloseCancelled
+3:42:22 Widget Closed: WebView2MinimalFrame
+3:42:22 Microsoft.Shutdown.TabStripModel.SendDetachWebContentsNotifications
+3:42:22 Microsoft.UnloadController.ClearUnloadState
+3:42:22 Browser1 Close Tab1 at 0
+3:42:23 Microsoft.UnloadController.TabStripEmpty
+3:42:23 Microsoft.UnloadController.HasCompletedUnloadProcessing_True
+3:42:23 Microsoft.Shutdown.OnWindowClosing
+3:42:23 Microsoft.UnloadController.IsUnclosableApp_IsNotWebApp
+3:42:23 Microsoft.UnloadController.HasCompletedUnloadProcessing_True
+3:42:23 Microsoft.Shutdown.OnWindowClosing_MaybeClearBrowsingDataOnExit
+3:42:23 Microsoft.Shutdown.OnWindowClosing_ClearBrowsingDataOnExitNotInProgress
+3:42:23 Microsoft.Shutdown.OnWindowClosingPostClearBrowsingData_NoBrowsingDataCleared
+3:42:23 Microsoft.Last_Browser_Removed
+3:42:23 Widget Closed: 
+3:42:23 Microsoft.Shutdown.ShutdownIfNoBrowsers

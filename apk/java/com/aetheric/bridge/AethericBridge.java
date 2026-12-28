@@ -261,11 +261,20 @@ public class AethericBridge {
         }
 
         boolean busy;
+        int prevSim = -1;
 
         void setOpen(final boolean o) {
             act.runOnUiThread(new Runnable() {
                 public void run() {
                     open = o;
+                    android.view.Window w = act.getWindow();
+                    if (o) {
+                        if (prevSim < 0) prevSim = w.getAttributes().softInputMode;
+                        w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+                    } else if (prevSim >= 0) {
+                        w.setSoftInputMode(prevSim);
+                        prevSim = -1;
+                    }
                     if (!o) {
                         final ImageView b = bg;
                         bg = null;

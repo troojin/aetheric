@@ -47,7 +47,7 @@ static NSString *const kSync =
 
 @end
 
-@interface AWHost : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+@interface AWHost : NSObject <WKScriptMessageHandler, WKNavigationDelegate, UIScrollViewDelegate>
 @property (nonatomic, strong) AWWindow *win;
 @property (nonatomic, strong) WKWebView *web;
 @property (nonatomic, strong) UIVisualEffectView *blur;
@@ -115,6 +115,7 @@ static NSString *jq(NSString *s) {
     self.web.backgroundColor = [UIColor clearColor];
     self.web.scrollView.backgroundColor = [UIColor clearColor];
     self.web.scrollView.scrollEnabled = NO;
+    self.web.scrollView.delegate = self;
     self.web.scrollView.bounces = NO;
     self.web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.web.navigationDelegate = self;
@@ -130,6 +131,10 @@ static NSString *jq(NSString *s) {
     h = [h stringByReplacingOccurrencesOfString:@"window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog };"
         withString:@"window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog, show(){state.exited=false;state.hidden=false;origLayout();syncVisibility();}, hide(){state.exited=true;state.hidden=true;origLayout();syncVisibility();}, toggle(){(state.hidden||state.exited)?this.show():this.hide();} };"];
     [self.web loadHTMLString:h baseURL:[NSURL URLWithString:@"https://aetheric.local/"]];
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)sv {
+    if (sv.contentOffset.x != 0 || sv.contentOffset.y != 0) sv.contentOffset = CGPointZero;
 }
 
 - (void)js:(NSString *)c {

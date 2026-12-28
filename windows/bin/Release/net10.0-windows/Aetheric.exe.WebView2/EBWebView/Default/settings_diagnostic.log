@@ -581,3 +581,9 @@
 {"logTime": "1223/170026", "level": "INFO", "message": "Preference changed: name=profile.last_engagement_time, new_value=\"13442518826914736\", source=unknown"}
 {"logTime": "1223/170037", "level": "INFO", "message": "Preference changed: name=profile.observed_session_time, new_value=[object], source=unknown"}
 {"logTime": "1223/170047", "level": "INFO", "message": "PrefStore write completed: store=4, success=true"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=language_dwell_time_average, new_value=[object], source=unknown"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=language_usage_count, new_value=[object], source=unknown"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=profile.content_settings.exceptions.media_engagement, new_value=[object], source=unknown"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=sessions.session_data_status, new_value=2, source=unknown"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=sessions.session_data_status, new_value=3, source=unknown"}
+{"logTime": "1223/203847", "level": "INFO", "message": "Preference changed: name=sessions.event_log, new_value=[object], source=unknown"}

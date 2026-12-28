@@ -2173,10 +2173,11 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
   [ci, $("viewerCode")].forEach(el => addScrollbar(el, "x"));
 
   const vv = window.visualViewport;
+  let fullH = 0, fullW = 0;
   const fit = () => {
-    const h = vv ? vv.height : innerHeight;
-    document.documentElement.style.setProperty("--app-h", h + "px");
-    document.documentElement.classList.toggle("kb", innerHeight - h > 120);
+    if (innerWidth !== fullW) { fullW = innerWidth; fullH = 0; }
+    fullH = Math.max(fullH, innerHeight, vv ? vv.height : 0);
+    document.documentElement.style.setProperty("--app-h", fullH + "px");
   };
   if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", () => { fit(); scrollTo(0, 0); }); }
   addEventListener("resize", fit); fit();

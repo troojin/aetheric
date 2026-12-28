@@ -733,7 +733,10 @@ int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const char *d
                 if (opLen < 1) opLen = 1;
                 uint8_t decOp = gAPI.opcodeTable ? gAPI.opcodeTable[encOp] : encOp;
                 codePtr[pc] = (insn & ~0xffu) | static_cast<uint32_t>(decOp);
-                if ((rawOp == LOP_CALLFB || rawOp == LOP_CONSTRUCT) && pc + 1u < sizecode) {
+                if (rawOp == LOP_CALLFB && pc + 1u < sizecode && gAPI.opcodeTable) {
+                    codePtr[pc] = (insn & ~0xffu) | gAPI.opcodeTable[static_cast<uint8_t>(LOP_CALL * 227u)];
+                    codePtr[pc + 1u] = gAPI.opcodeTable[static_cast<uint8_t>(LOP_NOP * 227u)];
+                } else if (rawOp == LOP_CONSTRUCT && pc + 1u < sizecode) {
                     codePtr[pc + 1u] = 0xFFFFFFFFu;
                 }
                 pc += static_cast<uint32_t>(opLen);
@@ -1046,8 +1049,8 @@ void compileForRobloxCore(CompileJob *job) {
     }
     try {
         Luau::CompileOptions opts;
-        opts.optimizationLevel = 1;
-        opts.debugLevel = 2;
+        opts.optimizationLevel = job->sourceLen > 131072 ? 0 : 1;
+        opts.debugLevel = job->sourceLen > 131072 ? 1 : 2;
         opts.typeInfoLevel = 0;
         opts.coverageLevel = 0;
 
@@ -1345,6 +1348,7 @@ void populateEnvAPI(uintptr_t base, const VersionOffsets *off) {
     gEnvAPI.getthreaddata = gAPI.luaGetThreadData;
     gEnvAPI.setthreaddata = reinterpret_cast<decltype(gEnvAPI.setthreaddata)>(at(off->luaSetThreadData));
     gEnvAPI.set_proto_caps = gAPI.setProtoCaps;
+    gEnvAPI.lua_error = reinterpret_cast<decltype(gEnvAPI.lua_error)>(at(off->luaError));
     gEnvAPI.task_spawn = gAPI.taskSpawn;
     gEnvAPI.sandbox_thread = gAPI.sandboxThread;
     gEnvAPI.get_identity = bridgeGetIdentity;
@@ -1854,6 +1858,8 @@ void AethericScriptBridge::onStep(void *job) {
         }
         return;
     }
+
+    AethericCrashReporter::noteWhsjPump();
 
     QueuedScript nextScript;
     bool hasNextScript = false;

@@ -322,6 +322,40 @@ static void **extractLuaSignalSafe(lua_State *L, int idx) {
     return nullptr;
 }
 
+static int hookCanAllowYield(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    if (!L || !off || !gEnvLua.luaD_call) {
+        return 0;
+    }
+    uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
+    uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
+    if (nCcalls > baseCcalls) {
+        return 0;
+    }
+    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
+    uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
+    if (!ci || !baseCi || ci <= baseCi) {
+        return 0;
+    }
+    uint8_t *prevCi = ci - off->callInfoStride;
+    auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
+    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
+        return 0;
+    }
+    uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
+    if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
+        if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
+            return 0;
+        }
+    }
+    auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
+    auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
+    if (curFunc && prevTop && curFunc >= prevTop) {
+        return 0;
+    }
+    return 1;
+}
+
 static int hookForwardCont(lua_State *L, int status) {
     (void)status;
     return gEnvLua.gettop(L);
@@ -335,7 +369,7 @@ static int forwardOrigYieldable(lua_State *L, int origRef) {
     gEnvLua.getref(L, origRef);
     gEnvLua.insert(L, 1);
     void *fnPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 0);
+    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, hookCanAllowYield(L));
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
     if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
@@ -431,7 +465,7 @@ static int hook_onNamecallLua(lua_State *L) {
     }
     gEnvLua.insert(L, 1);
     void *fnPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 0);
+    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, hookCanAllowYield(L));
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
     if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
@@ -539,7 +573,7 @@ static int interceptSignalConnectLua(lua_State *L, lua_CFunction origC, int orig
         gEnvLua.getref(L, origRef);
         gEnvLua.insert(L, 1);
         void *fnPtr = gEnvLua.toobject(L, 1);
-        gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 0);
+        gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, hookCanAllowYield(L));
         uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
         if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
             gEnvLua.unref(L, cbRef);
@@ -619,7 +653,7 @@ static int hook_onSignalNamecallLua(lua_State *L) {
     }
     gEnvLua.insert(L, 1);
     void *fnPtr = gEnvLua.toobject(L, 1);
-    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, 0);
+    gEnvLua.luaD_call(L, fnPtr, AETHERIC_LUA_MULTRET, hookCanAllowYield(L));
     uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
     if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
         return -1;
