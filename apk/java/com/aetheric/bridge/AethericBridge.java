@@ -491,6 +491,7 @@ public class AethericBridge {
                                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                                 act.startActivity(i);
                             } catch (Throwable x) {
+                                if (sOverlay != null) sOverlay.eval("window.Aetheric.toast(" + JSONObject.quote("Couldn't open your browser. The link is copied, paste it in any browser.") + ")");
                             }
                         }
                     });

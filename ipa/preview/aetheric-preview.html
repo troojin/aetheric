@@ -486,6 +486,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 .script-info { cursor: pointer; align-self: stretch; display: flex; flex-direction: column; justify-content: center; border-radius: 8px; }
 .script-info:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
 .empty-msg button { height: 40px; padding: 0 18px; margin-top: 6px; }
+.up-cur { margin-left: 8px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.08); color: var(--soft); font-size: 10.5px; font-weight: 600; vertical-align: middle; }
 .up-title i { display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: #4da3ff; vertical-align: middle; }
 .nav-btn::after { content: ""; position: absolute; left: 24px; top: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); scale: 0; transition: scale 0.22s var(--ease); }
 .nav-btn.alert::after { scale: 1; }
@@ -764,7 +765,11 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 
 <script>
 (() => {
-  const UPDATES = [
+  const APP_VER = "2.08";
+  const last14 = a => a.filter(u => Date.now() - Date.parse(u.date) <= 14 * 864e5);
+  const isCur = u => u.title === "Update " + APP_VER;
+  let UPDATES = last14([
+    { date: "2026-12-27T23:00-05:00", title: "Update 2.08", items: ["Fixed the game freezing when a script makes web requests, like key panels and hub loaders.", "Web requests (request, HttpGet, HttpPost) no longer pause the game while waiting for the server.", "Update notes now load from the server, and the version you're on is marked.", "Crash reports now show the build number."] },
     { date: "2026-12-27T14:00-05:00", title: "Update 2.07", items: ["Fixed an iOS crash right after running a script.", "Fixed the game freezing on iOS when executing a script.", "Scripts that download several files now load them at the same time, so they start faster.", "Added an outdated version card with an \"idc, continue\" option.", "Fixed the false freeze report on Android after rejoining.", "The home clock now shows seconds.", "Continue with Discord now copies the sign-in link in case your browser doesn't open.", "Crash reports now include more detail so issues can be fixed faster."] },
     { date: "2026-12-26T22:50-05:00", title: "Update 2.06", items: ["Signing in with Discord no longer reopens the app. Finish in the browser, switch back, and you're signed in.", "Fixed sign-in getting stuck on \"Waiting for Discord\", and Try again now works.", "Fixed the app freezing when coming back from the Discord sign-in.", "iOS crash and freeze fixes.", "New docs with more guides."] },
     { date: "2026-12-26T13:30-05:00", title: "Update 2.05", items: ["iOS now uses the new menu by default.", "The menu now opens only after the game has fully loaded.", "Anti-AFK now runs as a script.", "Scripts, tabs and last executed now sync between your devices.", "Run history no longer lists the same script twice.", "Fixed a new device overwriting your saved tabs.", "Fixed the menu not showing and hiding on Android.", "Shorter timeouts on script web requests to reduce freezing.", "Updates now only show the last 14 days.", "Note: iOS still crashes and freezes. I'm working on fixing it and will announce when it's finished."] },
@@ -772,7 +777,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     { date: "2026-12-21T12:39-05:00", title: "Update 1.03", items: ["Fixed most crashes.", "Fixed UI scaling."] },
     { date: "2026-12-21T08:05-05:00", title: "Update 1.02", items: ["Added Android APK support.", "Added Luarmor support.", "Obfuscated scripts now run without freezing.", "Reduced crashes and improved overall stability."] },
     { date: "2026-12-17T19:28-05:00", title: "Update 1.01", items: ["Improved UNC support.", "Fixed crashes during script execution.", "Improved execution stability."] }
-  ].filter(u => Date.now() - Date.parse(u.date) <= 14 * 864e5);
+  ]);
   const PREVIEW_SEASON = "";
   const AUTHOR = { id: "440741049338560522", name: "troojin" };
 
@@ -1153,9 +1158,18 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
   let helloMin = -1;
   setInterval(() => { const t = new Date(), m = t.getMinutes(); if (m !== helloMin) { helloMin = m; drawHello(); } else $("heroClock").textContent = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }, 1000);
   function drawUpdates() {
-    $("upList").innerHTML = UPDATES.map((u, i) => `<button class="up" type="button" data-up="${i}"><div><div class="up-top"><div class="up-title">${esc(u.title)}${i === 0 && load("aetheric-seen-update", "") !== u.title ? "<i title='New'></i>" : ""}</div><div class="up-date">${esc(runDay(new Date(u.date)))}</div></div><div class="up-text">${esc(u.items.join(" "))}</div></div>${svg("right")}</button>`).join("");
+    $("upList").innerHTML = UPDATES.map((u, i) => `<button class="up" type="button" data-up="${i}"><div><div class="up-top"><div class="up-title">${esc(u.title)}${isCur(u) ? "<span class='up-cur'>You're on this</span>" : ""}${i === 0 && load("aetheric-seen-update", "") !== u.title ? "<i title='New'></i>" : ""}</div><div class="up-date">${esc(runDay(new Date(u.date)))}</div></div><div class="up-text">${esc(u.items.join(" "))}</div></div>${svg("right")}</button>`).join("");
     $("updates").classList.toggle("hidden", !UPDATES.length);
     $("upMore").classList.toggle("hidden", UPDATES.length < 2);
+  }
+  async function loadUpdates() {
+    try {
+      const d = await jget("https://api.aethericed.xyz/updates");
+      const a = Array.isArray(d) ? d.filter(u => u && u.title && u.date && Array.isArray(u.items)) : [];
+      if (!a.length) return;
+      UPDATES = last14(a);
+      drawUpdates();
+    } catch {}
   }
   let author = null, authorAt = 0;
   function drawAuthor() {
@@ -1177,7 +1191,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     if (u === UPDATES[0]) { store("aetheric-seen-update", u.title); drawUpdates(); }
     const d = new Date(u.date);
     $("udTitle").textContent = u.title;
-    $("udDate").textContent = `${d.toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })} at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+    $("udDate").textContent = `${d.toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })} at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${isCur(u) ? " · You're on this version" : ""}`;
     $("udList").innerHTML = u.items.map(t => `<li>${esc(t)}</li>`).join("");
     openModal($("updateModal")); $("udList").scrollTop = 0;
     drawAuthor(); loadAuthor();
@@ -2175,7 +2189,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
   const origSelect = selectPage;
   $("backBtn").onclick = () => { state.exited = true; origLayout(); syncVisibility(); };
 
-  rebuildChips(); drawHello(); drawUpdates(); drawLastRun(); rebuildHome(); rebuildHub(); syncEditor(); place(); origLayout();
+  rebuildChips(); drawHello(); drawUpdates(); loadUpdates(); setInterval(loadUpdates, 600000); drawLastRun(); rebuildHome(); rebuildHub(); syncEditor(); place(); origLayout();
   appendLog("Welcome to Aetheric"); appendLog("System: Connected and ready");
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden) cloud.pull(); });
@@ -2262,15 +2276,18 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     loginBusy = false;
   };
   $("discordCopyBtn").onclick = () => {
-    const rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
-    loginTicket = Array.from(rnd, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const again = !!loginTicket && !!loginPoll;
+    if (!again) {
+      const rnd = new Uint8Array(12); crypto.getRandomValues(rnd);
+      loginTicket = Array.from(rnd, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    }
     const devId = encodeURIComponent(window.__AETHERIC_DEVICE_ID__ || "unknown");
     const url = `https://api.aethericed.xyz/auth/discord?device_id=${devId}&mode=app&ticket=${loginTicket}`;
     window.open(url);
     if (nativeBridge) postNative({ type: "copyText", text: url });
-    $("discordCopyBtn").disabled = true;
-    $("discordCopyBtn").textContent = "Waiting for Discord…";
+    $("discordCopyBtn").textContent = "Open Discord again";
     $("loginStatus").textContent = "Finish signing in in your browser. Nothing opened? The link is copied, paste it in any browser.";
+    if (again) return;
     const t0 = Date.now();
     localStorage.setItem("aetheric-login-ticket", JSON.stringify({ t: loginTicket, at: t0 }));
     startPoll(t0);
@@ -2290,8 +2307,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     const pend = JSON.parse(localStorage.getItem("aetheric-login-ticket") || "null");
     if (pend && pend.t && Date.now() - pend.at < 3e5 && !localStorage.getItem("aetheric-auth-token")) {
       loginTicket = pend.t;
-      $("discordCopyBtn").disabled = true;
-      $("discordCopyBtn").textContent = "Waiting for Discord…";
+      $("discordCopyBtn").textContent = "Open Discord again";
       $("loginStatus").textContent = "Finish signing in in your browser";
       startPoll(pend.at);
       tryLogin();
@@ -2320,7 +2336,6 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     setTimeout(revealApp, 500);
   })();
 
-  const APP_VER = "2.07";
   const newer = (a, b) => { const x = String(a).split("."), y = String(b).split("."); for (let i = 0; i < 3; i++) { const d = (+x[i] || 0) - (+y[i] || 0); if (d) return d > 0; } return false; };
   if (nativeBridge) setTimeout(async () => {
     try {
@@ -2328,7 +2343,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
       if (!d.latest || !newer(d.latest, APP_VER) || localStorage.getItem("aetheric-skip-ver") === d.latest) return;
       $("oldText").textContent = `You're on ${APP_VER} and ${d.latest} is out. Update to get the latest fixes.`;
       $("oldSkip").onclick = () => { localStorage.setItem("aetheric-skip-ver", d.latest); closeModal($("oldModal")); };
-      $("oldGo").onclick = () => { openUrl("https://docs.aethericed.xyz/download"); closeModal($("oldModal")); };
+      $("oldGo").onclick = () => { openUrl("https://aethericed.xyz/download"); closeModal($("oldModal")); };
       openModal($("oldModal"));
     } catch {}
   }, 2500);
