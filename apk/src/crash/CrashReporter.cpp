@@ -138,7 +138,7 @@ void writeContextFooter(int fd) {
     uint64_t now = nowMs();
     uint64_t up = (gStartMs && now >= gStartMs) ? (now - gStartMs) : 0;
     uint64_t age = (gStageStartMs && now >= gStageStartMs) ? (now - gStageStartMs) : 0;
-    writeStr(fd, "\nBuild: 2.08\nUptimeMs: ");
+    writeStr(fd, "\nBuild: 2.09\nUptimeMs: ");
     writeDec(fd, up);
     writeStr(fd, " | StageAgeMs: ");
     writeDec(fd, age);
@@ -1212,7 +1212,7 @@ bool AethericCrashReporter::sendCrashReportToWebhook(const std::string &reportTe
 
     std::string desc = "```text\n" + clipped + "\n```";
     std::string fields = "[{\"name\":\"Roblox Account\",\"value\":\"" + jsonEscape(rbxFieldVal) + "\",\"inline\":false},"
-                         "{\"name\":\"Aetheric\",\"value\":\"2.08\",\"inline\":true},"
+                         "{\"name\":\"Aetheric\",\"value\":\"2.09\",\"inline\":true},"
                          "{\"name\":\"Platform\",\"value\":\"Android\",\"inline\":true}]";
     std::string crashEmbed = "{\"title\":\"Aetheric Android Crash Report\",\"description\":\"" +
         jsonEscape(desc) + "\",\"color\":15548997,\"fields\":" + fields + authorBlock + thumbBlock + "}";
@@ -1340,7 +1340,7 @@ void AethericCrashReporter::reportExecError(const std::string &kind, const std::
     }
     std::string script = gLastExec;
     std::string body = "{\"kind\":\"" + jsonEscape(kind) + "\",\"error\":\"" + jsonEscape(msg) +
-        "\",\"platform\":\"Android\",\"version\":\"2.08\",\"roblox_username\":\"" + jsonEscape(uname) +
+        "\",\"platform\":\"Android\",\"version\":\"2.09\",\"roblox_username\":\"" + jsonEscape(uname) +
         "\",\"roblox_display\":\"" + jsonEscape(dname) + "\",\"roblox_id\":" + std::to_string(uid) +
         ",\"discord_username\":\"" + jsonEscape(dUser) + "\",\"discord_id\":\"" + jsonEscape(dId) +
         "\",\"script_preview\":\"" + jsonEscape(script) + "\"}";

@@ -196,7 +196,7 @@ static size_t appendMemoryAndUptime(char *dst, size_t pos, size_t cap) {
     uint64_t now = nowNs();
     uint64_t upMs = gStartNs ? (now - gStartNs) / 1000000ULL : 0;
     uint64_t stageAgeMs = gLastStageNs ? (now - gLastStageNs) / 1000000ULL : 0;
-    pos = appendStr(dst, pos, cap, "Build: 2.08\n");
+    pos = appendStr(dst, pos, cap, "Build: 2.09\n");
     pos = appendStr(dst, pos, cap, "UptimeMs: ");
     pos = appendU64(dst, pos, cap, upMs);
     pos = appendStr(dst, pos, cap, " | StageAgeMs: ");
@@ -829,7 +829,7 @@ static void postWebhookWithAvatar(NSString *report,
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
-        @{@"name": @"Aetheric", @"value": @"2.08", @"inline": @YES},
+        @{@"name": @"Aetheric", @"value": @"2.09", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
@@ -1236,7 +1236,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         @"kind": kind ?: @"",
         @"error": msg,
         @"platform": @"iOS",
-        @"version": @"2.08",
+        @"version": @"2.09",
         @"roblox_username": [ud stringForKey:@"aetheric-roblox-username"] ?: @"",
         @"roblox_display": [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"",
         @"roblox_id": @([[ud objectForKey:@"aetheric-roblox-userid"] longLongValue]),
