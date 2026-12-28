@@ -939,9 +939,30 @@ static void setHeaderCaseInsensitive(NSMutableDictionary<NSString *, NSString *>
     headers[key] = value;
 }
 
-static int l_request(lua_State *L) {
+struct HttpJob {
+    NSString *url;
+    NSString *method;
+    NSDictionary<NSString *, NSString *> *headers;
+    NSString *body;
+    int kind;
+};
+
+struct PendingHttp {
+    bool done;
+    HttpJob job;
+    AethericHTTPResponse *resp;
+};
+
+static os_unfair_lock gHttpLock = OS_UNFAIR_LOCK_INIT;
+static std::unordered_map<int, PendingHttp> gHttpPending;
+static int gHttpNextId = 1;
+static int gHttpWaitRef = 0;
+
+static bool parseRequestJob(lua_State *L, HttpJob &j) {
+    j.kind = 0;
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) {
-        return envRaiseError(L, "request expects an options table");
+        envRaiseError(L, "request expects an options table");
+        return false;
     }
     gEnvLua.getfield(L, 1, "Url");
     if (gEnvLua.type(L, -1) != AETHERIC_LUA_TSTRING) {
@@ -951,12 +972,14 @@ static int l_request(lua_State *L) {
     size_t urlLen = 0;
     const char *urlC = gEnvLua.tolstring(L, -1, &urlLen);
     if (!urlC) {
-        return envRaiseError(L, "request missing Url");
+        envRaiseError(L, "request missing Url");
+        return false;
     }
     NSString *urlStr = [[NSString alloc] initWithBytes:urlC length:urlLen encoding:NSUTF8StringEncoding];
     gEnvLua.settop(L, -2);
     if (!urlStr) {
-        return envRaiseError(L, "request invalid Url encoding");
+        envRaiseError(L, "request invalid Url encoding");
+        return false;
     }
 
     NSString *method = @"GET";
@@ -1006,7 +1029,66 @@ static int l_request(lua_State *L) {
     }
     gEnvLua.settop(L, -2);
 
-    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:urlStr method:method headers:headers body:body];
+    j.url = urlStr;
+    j.method = method;
+    j.headers = headers;
+    j.body = body;
+    return true;
+}
+
+static bool parseGetJob(lua_State *L, HttpJob &j) {
+    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
+    size_t len = 0;
+    const char *urlC = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &len) : nullptr;
+    if (!urlC) {
+        envRaiseError(L, "HttpGet expects a url string");
+        return false;
+    }
+    NSString *url = [[NSString alloc] initWithBytes:urlC length:len encoding:NSUTF8StringEncoding];
+    j.kind = 1;
+    j.url = url;
+    j.method = @"GET";
+    j.headers = buildSessionHttpHeaders(L, url);
+    j.body = nil;
+    return true;
+}
+
+static bool parsePostJob(lua_State *L, HttpJob &j) {
+    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
+    size_t ulen = 0;
+    const char *urlC = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &ulen) : nullptr;
+    if (!urlC) {
+        envRaiseError(L, "HttpPost expects a url string");
+        return false;
+    }
+    NSString *url = [[NSString alloc] initWithBytes:urlC length:ulen encoding:NSUTF8StringEncoding];
+    NSString *bodyStr = @"";
+    if (gEnvLua.type(L, urlIdx + 1) == AETHERIC_LUA_TSTRING) {
+        size_t blen = 0;
+        const char *bc = gEnvLua.tolstring(L, urlIdx + 1, &blen);
+        if (bc) {
+            bodyStr = [[NSString alloc] initWithBytes:bc length:blen encoding:NSUTF8StringEncoding] ?: @"";
+        }
+    }
+    NSString *ctype = @"application/json";
+    if (gEnvLua.type(L, urlIdx + 2) == AETHERIC_LUA_TSTRING) {
+        size_t clen = 0;
+        const char *cc = gEnvLua.tolstring(L, urlIdx + 2, &clen);
+        if (cc && clen > 0) {
+            ctype = [[NSString alloc] initWithBytes:cc length:clen encoding:NSUTF8StringEncoding] ?: ctype;
+        }
+    }
+    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
+    headers[@"Content-Type"] = ctype;
+    j.kind = 2;
+    j.url = url;
+    j.method = @"POST";
+    j.headers = headers;
+    j.body = bodyStr;
+    return true;
+}
+
+static void pushRequestResult(lua_State *L, AethericHTTPResponse *resp) {
     gEnvLua.createtable(L, 0, 5);
     int resIdx = gEnvLua.gettop(L);
     gEnvLua.pushboolean(L, resp.success ? 1 : 0);
@@ -1033,70 +1115,181 @@ static int l_request(lua_State *L) {
         gEnvLua.setfield(L, rhIdx, ks);
     }
     gEnvLua.setfield(L, resIdx, "Headers");
+}
+
+static void pushBodyResult(lua_State *L, AethericHTTPResponse *resp) {
+    NSData *bodyData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
+    if (bodyData && bodyData.length > 0) {
+        gEnvLua.pushlstring(L, static_cast<const char *>(bodyData.bytes), bodyData.length);
+    } else {
+        gEnvLua.pushstring(L, resp.body.UTF8String ?: "");
+    }
+}
+
+static void logHttpFailure(const HttpJob &j, AethericHTTPResponse *resp) {
+    NSString *what = (j.kind == 2) ? @"HttpPost" : @"HttpGet";
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@ failed (status %ld) for %@", what, (long)resp.statusCode, j.url ?: @""]];
+}
+
+static int l_http_poll(lua_State *L) {
+    int ok = 0;
+    int id = gEnvLua.tointegerx(L, 1, &ok);
+    int state = 0;
+    HttpJob j{};
+    AethericHTTPResponse *resp = nil;
+    os_unfair_lock_lock(&gHttpLock);
+    auto it = gHttpPending.find(id);
+    if (it == gHttpPending.end()) {
+        state = 0;
+    } else if (!it->second.done) {
+        state = 1;
+    } else {
+        state = 2;
+        j = it->second.job;
+        resp = it->second.resp;
+        gHttpPending.erase(it);
+    }
+    os_unfair_lock_unlock(&gHttpLock);
+    if (state == 1) {
+        gEnvLua.pushinteger(L, 0);
+        return 1;
+    }
+    if (state == 0) {
+        gEnvLua.pushinteger(L, 2);
+        gEnvLua.pushstring(L, "HTTP request lost");
+        return 2;
+    }
+    if (j.kind == 0) {
+        gEnvLua.pushinteger(L, 1);
+        pushRequestResult(L, resp);
+        return 2;
+    }
+    if (!resp.success) {
+        logHttpFailure(j, resp);
+        gEnvLua.pushinteger(L, 2);
+        gEnvLua.pushstring(L, "HTTP request failed");
+        return 2;
+    }
+    gEnvLua.pushinteger(L, 1);
+    pushBodyResult(L, resp);
+    return 2;
+}
+
+static void prepareHttpWait(lua_State *L) {
+    static const char kSrc[] =
+        "local poll = ... "
+        "local w = (task and task.wait) or wait "
+        "if type(w) ~= \"function\" then return nil end "
+        "return function(id) "
+        "while true do "
+        "local st, v = poll(id) "
+        "if st == 1 then return v end "
+        "if st == 2 then error(v, 0) end "
+        "w() "
+        "end "
+        "end";
+    if (gEnvLua.compile_and_load(L, kSrc, sizeof(kSrc) - 1, "=httpwait") != 0) {
+        gEnvLua.settop(L, -2);
+        return;
+    }
+    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+    gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
+    if (envSafePCall(L, 1, 1, 0) != 0) {
+        gEnvLua.settop(L, -2);
+        return;
+    }
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
+        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
+        gHttpWaitRef = gEnvLua.ref(L, -1);
+    }
+    gEnvLua.settop(L, -2);
+}
+
+static int startHttpJob(HttpJob j) {
+    int id;
+    os_unfair_lock_lock(&gHttpLock);
+    if (gHttpPending.size() > 512) {
+        for (auto it = gHttpPending.begin(); it != gHttpPending.end();) {
+            it = it->second.done ? gHttpPending.erase(it) : std::next(it);
+        }
+    }
+    id = gHttpNextId++;
+    gHttpPending[id] = PendingHttp{false, j, nil};
+    os_unfair_lock_unlock(&gHttpLock);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        AethericHTTPResponse *r = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers body:j.body];
+        os_unfair_lock_lock(&gHttpLock);
+        auto it = gHttpPending.find(id);
+        if (it != gHttpPending.end()) {
+            it->second.done = true;
+            it->second.resp = r;
+        }
+        os_unfair_lock_unlock(&gHttpLock);
+    });
+    return id;
+}
+
+static int httpCont(lua_State *L, int status) {
+    (void)status;
+    return gEnvLua.gettop(L);
+}
+
+static int runHttpJob(lua_State *L, HttpJob &j) {
+    if (envCanYield(L)) {
+        if (gHttpWaitRef == 0) {
+            prepareHttpWait(L);
+        }
+        if (gHttpWaitRef != 0) {
+            int id = startHttpJob(j);
+            gEnvLua.settop(L, 0);
+            gEnvLua.getref(L, gHttpWaitRef);
+            gEnvLua.pushinteger(L, id);
+            void *fn = gEnvLua.toobject(L, 1);
+            gEnvLua.luaD_call(L, fn, AETHERIC_LUA_MULTRET, 1);
+            const auto *off = gEnvLua.offsets;
+            uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
+            if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
+                return -1;
+            }
+            return gEnvLua.gettop(L);
+        }
+    }
+    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers body:j.body];
+    if (j.kind == 0) {
+        pushRequestResult(L, resp);
+        return 1;
+    }
+    if (!resp.success) {
+        logHttpFailure(j, resp);
+        return envRaiseError(L, "HTTP request failed");
+    }
+    pushBodyResult(L, resp);
     return 1;
+}
+
+static int l_request(lua_State *L) {
+    HttpJob j{};
+    if (!parseRequestJob(L, j)) {
+        return 0;
+    }
+    return runHttpJob(L, j);
 }
 
 static int l_httpget(lua_State *L) {
-    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
-    size_t len = 0;
-    const char *urlC = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &len) : nullptr;
-    if (!urlC) {
-        return envRaiseError(L, "HttpGet expects a url string");
+    HttpJob j{};
+    if (!parseGetJob(L, j)) {
+        return 0;
     }
-    NSString *url = [[NSString alloc] initWithBytes:urlC length:len encoding:NSUTF8StringEncoding];
-    NSDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
-    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:headers body:nil];
-    if (!resp.success) {
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
-        return envRaiseError(L, "HTTP request failed");
-    }
-    NSData *bodyData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
-    if (bodyData && bodyData.length > 0) {
-        gEnvLua.pushlstring(L, static_cast<const char *>(bodyData.bytes), bodyData.length);
-    } else {
-        gEnvLua.pushstring(L, resp.body.UTF8String ?: "");
-    }
-    return 1;
+    return runHttpJob(L, j);
 }
 
 static int l_httppost(lua_State *L) {
-    int urlIdx = (gEnvLua.type(L, 1) == AETHERIC_LUA_TSTRING) ? 1 : 2;
-    size_t ulen = 0;
-    const char *urlC = (gEnvLua.type(L, urlIdx) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, urlIdx, &ulen) : nullptr;
-    if (!urlC) {
-        return envRaiseError(L, "HttpPost expects a url string");
+    HttpJob j{};
+    if (!parsePostJob(L, j)) {
+        return 0;
     }
-    NSString *url = [[NSString alloc] initWithBytes:urlC length:ulen encoding:NSUTF8StringEncoding];
-    NSString *bodyStr = @"";
-    if (gEnvLua.type(L, urlIdx + 1) == AETHERIC_LUA_TSTRING) {
-        size_t blen = 0;
-        const char *bc = gEnvLua.tolstring(L, urlIdx + 1, &blen);
-        if (bc) {
-            bodyStr = [[NSString alloc] initWithBytes:bc length:blen encoding:NSUTF8StringEncoding] ?: @"";
-        }
-    }
-    NSString *ctype = @"application/json";
-    if (gEnvLua.type(L, urlIdx + 2) == AETHERIC_LUA_TSTRING) {
-        size_t clen = 0;
-        const char *cc = gEnvLua.tolstring(L, urlIdx + 2, &clen);
-        if (cc && clen > 0) {
-            ctype = [[NSString alloc] initWithBytes:cc length:clen encoding:NSUTF8StringEncoding] ?: ctype;
-        }
-    }
-    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
-    headers[@"Content-Type"] = ctype;
-    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"POST" headers:headers body:bodyStr];
-    if (!resp.success) {
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: HttpGet failed (status %ld) for %@", (long)resp.statusCode, url ?: @""]];
-        return envRaiseError(L, "HTTP request failed");
-    }
-    NSData *bodyData = resp.rawBody.length ? resp.rawBody : [resp.body dataUsingEncoding:NSUTF8StringEncoding];
-    if (bodyData && bodyData.length > 0) {
-        gEnvLua.pushlstring(L, static_cast<const char *>(bodyData.bytes), bodyData.length);
-    } else {
-        gEnvLua.pushstring(L, resp.body.UTF8String ?: "");
-    }
-    return 1;
+    return runHttpJob(L, j);
 }
 
 struct WsQueuedEvent {
@@ -1343,11 +1536,16 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
 
-    envRegisterAliases(L, kRequestAliases, 4, l_request);
-    envRegisterAliases(L, kHttpGetAliases, 3, l_httpget);
-    envRegisterAliases(L, kHttpPostAliases, 3, l_httppost);
+    envRegisterAliases(L, kRequestAliases, 4, l_request, httpCont);
+    envRegisterAliases(L, kHttpGetAliases, 3, l_httpget, httpCont);
+    envRegisterAliases(L, kHttpPostAliases, 3, l_httppost, httpCont);
     envRegisterAliases(L, kWsConnectAliases, 3, l_websocket_connect);
     gEnvLua.settop(L, envIdx);
+}
+
+int envHttpCont(lua_State *L, int status) {
+    (void)status;
+    return gEnvLua.gettop(L);
 }
 
 int envHttpGetImpl(lua_State *L) {
@@ -1424,6 +1622,10 @@ void envPumpWebSocketQueue(lua_State *L) {
 }
 
 void envResetLibState(void) {
+    os_unfair_lock_lock(&gHttpLock);
+    gHttpPending.clear();
+    os_unfair_lock_unlock(&gHttpLock);
+    gHttpWaitRef = 0;
     os_unfair_lock_lock(&gWsLock);
     for (auto &kv : gWsInstances) {
         if (kv.second.clientRef) {

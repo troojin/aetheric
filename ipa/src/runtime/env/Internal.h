@@ -35,6 +35,8 @@ bool envHasApi(void);
 uintptr_t envAtRva(uintptr_t rva);
 
 int envSafePCall(lua_State *L, int nargs, int nresults, int errfunc);
+int envCanYield(lua_State *L);
+int envHttpCont(lua_State *L, int status);
 int envRaiseError(lua_State *L, const char *msg);
 int envYieldableCall(lua_State *L, int nargs, int nresults);
 

@@ -62,6 +62,7 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx);
 
 int envHttpGetImpl(lua_State *L);
 int envHttpPostImpl(lua_State *L);
+int envHttpCont(lua_State *L, int status);
 
 void envInstallEngineHooks(void);
 void envEnsureLazyLuaHooks(lua_State *L);

@@ -2683,6 +2683,18 @@ void AethericPushGenv(lua_State *L) {
     gEnvLua.getref(L, gGenvRef);
 }
 
+int envCanYield(lua_State *L) {
+    if (!L || !gEnvLua.luaD_call) {
+        return 0;
+    }
+    uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
+    uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
+    if (nCcalls > baseCcalls) {
+        return 0;
+    }
+    return envCanAllowYield(L);
+}
+
 void AethericResetEnvAPI(void) {
     os_unfair_lock_lock(&gEnvStateLock);
     gHookedClosures.clear();
