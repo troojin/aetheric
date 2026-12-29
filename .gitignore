@@ -12,3 +12,5 @@ node_modules/
 
 ipa/src/crash/CrashFallback.h
 apk/src/crash/CrashFallback.h
+
+*.so
