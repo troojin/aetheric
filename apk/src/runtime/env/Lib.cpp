@@ -950,16 +950,34 @@ int l_loadfile(lua_State *L) {
         return envRaiseError(L, "compiler unavailable");
     }
     std::string chunk = "@" + rel;
+    return envCompileAndLoadYieldable(L, content.data(), content.size(), chunk.c_str(), false);
+}
+
+int l_dofile(lua_State *L) {
+    std::string rel = workspaceRel(L, 1);
+    if (rel.empty()) return envRaiseError(L, "loadfile expects path");
+    std::string content;
+    if (!AethericVirtualFS::shared().readData(rel, content)) {
+        return envRaiseError(L, "file does not exist");
+    }
+    if (!gEnvLua.compile_and_load) {
+        return envRaiseError(L, "compiler unavailable");
+    }
+    std::string chunk = "@" + rel;
     if (gEnvLua.compile_and_load(L, content.data(), content.size(), chunk.c_str()) != 0) {
-        gEnvLua.pushnil(L);
-        gEnvLua.insert(L, -2);
-        return 2;
+        const char *msg = gEnvLua.tolstring(L, -1, nullptr);
+        return envRaiseError(L, msg ? msg : "dofile compile error");
     }
     if (gEnvLua.set_proto_caps) {
         uint64_t caps = AETHERIC_FULL_CAPS;
         gEnvLua.set_proto_caps(L, -1, &caps);
     }
-    return 1;
+    if (gEnvLua.getref && gGenvRef != 0) {
+        gEnvLua.getref(L, gGenvRef);
+        gEnvLua.setfenv(L, -2);
+    }
+    gEnvLua.call(L, 0, AETHERIC_LUA_MULTRET);
+    return gEnvLua.gettop(L);
 }
 
 int l_getcustomasset(lua_State *L) {
@@ -975,22 +993,6 @@ int l_getcustomasset(lua_State *L) {
     std::string uri = "rbxasset://aetheric_custom/" + clean;
     gEnvLua.pushlstring(L, uri.data(), uri.size());
     return 1;
-}
-
-int l_dofile(lua_State *L) {
-    gEnvLua.pushvalue(L, 1);
-    gEnvLua.insert(L, 1);
-    int nres = l_loadfile(L);
-    if (nres == 2 && gEnvLua.type(L, -2) == AETHERIC_LUA_TNIL) {
-        const char *msg = gEnvLua.tolstring(L, -1, nullptr);
-        return envRaiseError(L, msg ? msg : "dofile compile error");
-    }
-    if (gEnvLua.getref && gGenvRef != 0) {
-        gEnvLua.getref(L, gGenvRef);
-        gEnvLua.setfenv(L, -2);
-    }
-    gEnvLua.call(L, 0, AETHERIC_LUA_MULTRET);
-    return gEnvLua.gettop(L);
 }
 
 std::string regexPattern(lua_State *L, int idx) {
@@ -1606,7 +1608,7 @@ static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, 
         headers["User-Agent"] = "Seliware/1.0";
         headers["Seliware-Fingerprint"] = envPersistentHWID();
     } else {
-        headers["User-Agent"] = "Aetheric/2.09";
+        headers["User-Agent"] = "Aetheric/3.00";
         headers["Aetheric-Fingerprint"] = envPersistentHWID();
     }
     return headers;
@@ -1630,32 +1632,6 @@ std::mutex gHttpLock;
 std::unordered_map<int, PendingHttp> gHttpPending;
 int gHttpNextId = 1;
 int gHttpWaitRef = 0;
-
-int envCanYield(lua_State *L) {
-    const auto *off = gEnvLua.offsets;
-    if (!L || !off || !gEnvLua.luaD_call) return 0;
-    uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
-    uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
-    if (nCcalls > baseCcalls) return 0;
-    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
-    uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
-    if (!ci || !baseCi || ci <= baseCi) return 0;
-    uint8_t *prevCi = ci - off->callInfoStride;
-    auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
-    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
-        return 0;
-    }
-    uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
-    if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
-        if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
-            return 0;
-        }
-    }
-    auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
-    auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
-    if (curFunc && prevTop && curFunc >= prevTop) return 0;
-    return 1;
-}
 
 bool parseRequestJob(lua_State *L, HttpJob &j) {
     j.kind = 0;
@@ -1794,6 +1770,7 @@ int l_http_poll(lua_State *L) {
         return 1;
     }
     if (state == 0) {
+        envClearNamecallHttpYield(L);
         gEnvLua.pushinteger(L, 2);
         gEnvLua.pushstring(L, "HTTP request lost");
         return 2;
@@ -1804,6 +1781,7 @@ int l_http_poll(lua_State *L) {
         return 2;
     }
     if (!resp.success) {
+        envClearNamecallHttpYield(L);
         gEnvLua.pushinteger(L, 2);
         gEnvLua.pushstring(L, httpFailMsg(j));
         return 2;
@@ -1826,14 +1804,23 @@ void prepareHttpWait(lua_State *L) {
         "w() "
         "end "
         "end";
+    int savedTop = gEnvLua.gettop(L);
     if (gEnvLua.compile_and_load(L, kSrc, sizeof(kSrc) - 1, "=httpwait") != 0) {
-        gEnvLua.settop(L, -2);
+        gEnvLua.settop(L, savedTop);
         return;
     }
     gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+    if (gRenvRef != 0 && gEnvLua.getref && gEnvLua.setfenv) {
+        gEnvLua.getref(L, gRenvRef);
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.setfenv(L, -2);
+        } else {
+            gEnvLua.settop(L, -2);
+        }
+    }
     gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
     if (envSafePCall(L, 1, 1, 0) != 0) {
-        gEnvLua.settop(L, -2);
+        gEnvLua.settop(L, savedTop);
         return;
     }
     auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
@@ -1841,7 +1828,7 @@ void prepareHttpWait(lua_State *L) {
         envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
         gHttpWaitRef = gEnvLua.ref(L, -1);
     }
-    gEnvLua.settop(L, -2);
+    gEnvLua.settop(L, savedTop);
 }
 
 int startHttpJob(const HttpJob &j) {
@@ -1870,7 +1857,7 @@ int startHttpJob(const HttpJob &j) {
 
 int runHttpJob(lua_State *L, const HttpJob &j) {
     if (envCanYield(L)) {
-        if (gHttpWaitRef == 0) prepareHttpWait(gEnvLua.base_state ? gEnvLua.base_state : L);
+        if (gHttpWaitRef == 0) prepareHttpWait(L);
         if (gHttpWaitRef != 0) {
             int id = startHttpJob(j);
             gEnvLua.settop(L, 0);
@@ -1902,7 +1889,7 @@ int l_request(lua_State *L) {
 
 int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.09");
+    gEnvLua.pushstring(L, "3.00");
     return 2;
 }
 
@@ -2013,7 +2000,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "isfolder", l_isfolder);
     envRegisterFunction(L, envIdx, "delfolder", l_delfolder);
     envRegisterFunction(L, envIdx, "listfiles", l_listfiles);
-    envRegisterFunction(L, envIdx, "loadfile", l_loadfile);
+    envRegisterFunction(L, envIdx, "loadfile", l_loadfile, envCompileCont);
     envRegisterFunction(L, envIdx, "dofile", l_dofile);
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);

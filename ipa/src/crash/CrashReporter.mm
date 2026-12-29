@@ -85,7 +85,7 @@ static void refreshImageRanges(void) {
         if (i == 0) {
             gMainExecBase = base;
             gMainExecEnd = end;
-        } else if (strstr(name, "ModMenu.dylib") != nullptr) {
+        } else if (strstr(name, "troojinfromohio.dylib") != nullptr) {
             gModMenuBase = base;
             gModMenuEnd = base + 0x02000000ULL;
         } else if (strstr(name, "RobloxLib") != nullptr) {
@@ -196,7 +196,7 @@ static size_t appendMemoryAndUptime(char *dst, size_t pos, size_t cap) {
     uint64_t now = nowNs();
     uint64_t upMs = gStartNs ? (now - gStartNs) / 1000000ULL : 0;
     uint64_t stageAgeMs = gLastStageNs ? (now - gLastStageNs) / 1000000ULL : 0;
-    pos = appendStr(dst, pos, cap, "Build: 2.09\n");
+    pos = appendStr(dst, pos, cap, "Build: 3.00\n");
     pos = appendStr(dst, pos, cap, "UptimeMs: ");
     pos = appendU64(dst, pos, cap, upMs);
     pos = appendStr(dst, pos, cap, " | StageAgeMs: ");
@@ -829,7 +829,7 @@ static void postWebhookWithAvatar(NSString *report,
     NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
     NSString *desc = [NSString stringWithFormat:@"```\n%@\n```", trimmedEmbed];
     NSMutableArray *fields = [NSMutableArray arrayWithObjects:
-        @{@"name": @"Aetheric", @"value": @"2.09", @"inline": @YES},
+        @{@"name": @"Aetheric", @"value": @"3.00", @"inline": @YES},
         @{@"name": @"Bundle", @"value": bid, @"inline": @YES},
         @{@"name": @"Version", @"value": ver, @"inline": @YES},
         @{@"name": @"Device", @"value": [UIDevice currentDevice].model ?: @"iOS", @"inline": @YES},
@@ -1169,7 +1169,9 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
     strlcpy(gTrail[gTrailHead], entry, sizeof(gTrail[0]));
     gTrailHead = (gTrailHead + 1) % kMaxTrail;
     if (gTrailCount < kMaxTrail) gTrailCount++;
-    writeStageFile(tag);
+    if (strncmp(tag, "ls:", 3) != 0) {
+        writeStageFile(tag);
+    }
 }
 
 + (void)setLastExec:(NSString *)source {
@@ -1236,7 +1238,7 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         @"kind": kind ?: @"",
         @"error": msg,
         @"platform": @"iOS",
-        @"version": @"2.09",
+        @"version": @"3.00",
         @"roblox_username": [ud stringForKey:@"aetheric-roblox-username"] ?: @"",
         @"roblox_display": [ud stringForKey:@"aetheric-roblox-displayname"] ?: @"",
         @"roblox_id": @([[ud objectForKey:@"aetheric-roblox-userid"] longLongValue]),

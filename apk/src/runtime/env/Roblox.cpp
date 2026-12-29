@@ -4,6 +4,7 @@
 #include "ui/MenuView.h"
 #include "crash/CrashReporter.h"
 
+#include <atomic>
 #include <ctype.h>
 #include <math.h>
 #include <mutex>
@@ -143,7 +144,7 @@ static std::unordered_map<uint64_t, DrawingObject *> gDrawings;
 static uint64_t gNextDrawingId = 1;
 static bool gDrawingDirty = false;
 
-static int32_t gCustomFpsCap = -1;
+static std::atomic<int32_t> gCustomFpsCap{-1};
 static bool gLazyLuaHooksInstalled = false;
 
 using FnToInstance = void **(*)(lua_State *L, int idx);
@@ -270,7 +271,7 @@ static int requireCont(lua_State *L, int status) {
 }
 
 static int hook_requireLua(lua_State *L) {
-    if (!envIsExecutorThread(L)) {
+    if (!envIsExecutorThread(L) && !envIsCallerExecutorLua(L)) {
         return sOrigRequireC ? sOrigRequireC(L) : forwardOrigYieldable(L, sOrigRequireRef);
     }
     uint32_t prevId = gEnvLua.get_identity ? gEnvLua.get_identity(L) : 8;
@@ -323,37 +324,7 @@ static void **extractLuaSignalSafe(lua_State *L, int idx) {
 }
 
 static int hookCanAllowYield(lua_State *L) {
-    const auto *off = gEnvLua.offsets;
-    if (!L || !off || !gEnvLua.luaD_call) {
-        return 0;
-    }
-    uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
-    uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
-    if (nCcalls > baseCcalls) {
-        return 0;
-    }
-    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
-    uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
-    if (!ci || !baseCi || ci <= baseCi) {
-        return 0;
-    }
-    uint8_t *prevCi = ci - off->callInfoStride;
-    auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
-    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
-        return 0;
-    }
-    uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
-    if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
-        if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
-            return 0;
-        }
-    }
-    auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
-    auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
-    if (curFunc && prevTop && curFunc >= prevTop) {
-        return 0;
-    }
-    return 1;
+    return envCanYield(L);
 }
 
 static int hookForwardCont(lua_State *L, int status) {
@@ -378,7 +349,7 @@ static int forwardOrigYieldable(lua_State *L, int origRef) {
 }
 
 static int hook_onIndexLua(lua_State *L) {
-    if (!envIsExecutorThread(L)) {
+    if (!envIsExecutorThread(L) && !envIsCallerExecutorLua(L)) {
         if (sOrigIndexC) {
             return sOrigIndexC(L);
         }
@@ -417,7 +388,7 @@ static int hookNamecallCont(lua_State *L, int status) {
 }
 
 static int hook_onNamecallLua(lua_State *L) {
-    if (!envIsExecutorThread(L)) {
+    if (!envIsExecutorThread(L) && !envIsCallerExecutorLua(L)) {
         if (sOrigNamecallC) {
             return sOrigNamecallC(L);
         }
@@ -544,7 +515,7 @@ static int interceptSignalConnectLua(lua_State *L, lua_CFunction origC, int orig
     if (!origC && origRef == 0) {
         return 0;
     }
-    if (!envIsExecutorThread(L)) {
+    if (!envIsExecutorThread(L) && !envIsCallerExecutorLua(L)) {
         return origC ? origC(L) : forwardOrigYieldable(L, origRef);
     }
     const auto *off = gEnvLua.offsets;
@@ -612,7 +583,7 @@ static int hook_luaSignalOnce(lua_State *L) {
 }
 
 static int hook_onSignalNamecallLua(lua_State *L) {
-    if (!envIsExecutorThread(L)) {
+    if (!envIsExecutorThread(L) && !envIsCallerExecutorLua(L)) {
         if (sOrigSigNamecallC) {
             return sOrigSigNamecallC(L);
         }
@@ -1429,12 +1400,16 @@ static int l_gethiddenproperties(lua_State *L) {
     return enumerateProperties(L, true);
 }
 
+static std::vector<TrackedConnection *> collectSignalConnections(lua_State *L, void *sigObj);
+
 static void invokeSignalWithArgs(lua_State *L, void *sigObj, int firstArgIdx) {
     int nargs = std::max(0, gEnvLua.gettop(L) - firstArgIdx + 1);
+    std::vector<TrackedConnection *> alive = collectSignalConnections(L, sigObj);
     std::vector<TrackedConnection *> active;
+    active.reserve(alive.size());
     gRobloxLock.lock();
-    for (TrackedConnection *tc : gConnections) {
-        if (tc->signalObj == sigObj && tc->connected && tc->enabled && tc->callbackRef != 0) {
+    for (TrackedConnection *tc : alive) {
+        if (tc->connected && tc->enabled && tc->callbackRef != 0) {
             active.push_back(tc);
         }
     }
@@ -1706,21 +1681,24 @@ static int l_fireclickdetector(lua_State *L) {
     if (gEnvLua.gettop(L) >= 3 && gEnvLua.type(L, 3) == AETHERIC_LUA_TSTRING) {
         evName = gEnvLua.tolstring(L, 3, nullptr);
     }
+    int savedTop = gEnvLua.gettop(L);
     gEnvLua.getfield(L, 1, evName);
     int sigIdx = gEnvLua.gettop(L);
-    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
-    gEnvLua.getfield(L, -1, "GetService");
-    gEnvLua.pushvalue(L, -2);
-    gEnvLua.pushstring(L, "Players");
-    if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
-        gEnvLua.getfield(L, -1, "LocalPlayer");
-        auto toSig = reinterpret_cast<FnToLuaSignal>(envAtRva(gEnvLua.offsets->toLuaSignal));
-        void **luaSig = toSig ? reinterpret_cast<void **>(toSig(L, sigIdx)) : nullptr;
-        void *sigObj = luaSig ? *luaSig : nullptr;
-        if (sigObj) {
+    void **luaSig = extractLuaSignalSafe(L, sigIdx);
+    void *sigObj = luaSig ? *luaSig : nullptr;
+    if (sigObj) {
+        gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+        gEnvLua.getfield(L, -1, "GetService");
+        gEnvLua.pushvalue(L, -2);
+        gEnvLua.pushstring(L, "Players");
+        if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+            gEnvLua.getfield(L, -1, "LocalPlayer");
             invokeSignalWithArgs(L, sigObj, gEnvLua.gettop(L));
+        } else {
+            invokeSignalWithArgs(L, sigObj, gEnvLua.gettop(L) + 1);
         }
     }
+    gEnvLua.settop(L, savedTop);
     return 0;
 }
 
@@ -1728,21 +1706,24 @@ static int l_fireproximityprompt(lua_State *L) {
     if (!extractInstanceShared(L, 1)) {
         return envRaiseError(L, "fireproximityprompt expects a ProximityPrompt");
     }
+    int savedTop = gEnvLua.gettop(L);
     gEnvLua.getfield(L, 1, "Triggered");
     int sigIdx = gEnvLua.gettop(L);
-    gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
-    gEnvLua.getfield(L, -1, "GetService");
-    gEnvLua.pushvalue(L, -2);
-    gEnvLua.pushstring(L, "Players");
-    if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
-        gEnvLua.getfield(L, -1, "LocalPlayer");
-        auto toSig = reinterpret_cast<FnToLuaSignal>(envAtRva(gEnvLua.offsets->toLuaSignal));
-        void **luaSig = toSig ? reinterpret_cast<void **>(toSig(L, sigIdx)) : nullptr;
-        void *sigObj = luaSig ? *luaSig : nullptr;
-        if (sigObj) {
+    void **luaSig = extractLuaSignalSafe(L, sigIdx);
+    void *sigObj = luaSig ? *luaSig : nullptr;
+    if (sigObj) {
+        gEnvLua.getfield(L, AETHERIC_LUA_GLOBALSINDEX, "game");
+        gEnvLua.getfield(L, -1, "GetService");
+        gEnvLua.pushvalue(L, -2);
+        gEnvLua.pushstring(L, "Players");
+        if (envSafePCall(L, 2, 1, 0) == 0 && gEnvLua.type(L, -1) == AETHERIC_LUA_TUSERDATA) {
+            gEnvLua.getfield(L, -1, "LocalPlayer");
             invokeSignalWithArgs(L, sigObj, gEnvLua.gettop(L));
+        } else {
+            invokeSignalWithArgs(L, sigObj, gEnvLua.gettop(L) + 1);
         }
     }
+    gEnvLua.settop(L, savedTop);
     return 0;
 }
 
@@ -2462,8 +2443,9 @@ static int l_setfflag(lua_State *L) {
 }
 
 static int l_getfpscap(lua_State *L) {
-    if (gCustomFpsCap >= 0) {
-        gEnvLua.pushinteger(L, gCustomFpsCap);
+    int32_t cap = gCustomFpsCap.load(std::memory_order_relaxed);
+    if (cap >= 0) {
+        gEnvLua.pushinteger(L, cap);
         return 1;
     }
     const auto *off = gEnvLua.offsets;
@@ -2482,11 +2464,7 @@ static int l_setfpscap(lua_State *L) {
     if (!isnum || fps < 0) {
         return envRaiseError(L, "setfpscap expects a non-negative number");
     }
-    gCustomFpsCap = fps;
-    const auto *off = gEnvLua.offsets;
-    if (off && off->taskSchedulerTargetFpsPtr) {
-        *reinterpret_cast<int32_t *>(envAtRva(off->taskSchedulerTargetFpsPtr)) = fps;
-    }
+    AethericSetFpsCap(fps);
     return 0;
 }
 
@@ -3975,6 +3953,12 @@ static void ensureAntiAfk(lua_State *L) {
     gEnvLua.settop(L, savedTop);
 }
 
+void envClearNamecallHttpYield(lua_State *L) {
+    gRobloxLock.lock();
+    gNamecallHttpYields.erase(L);
+    gRobloxLock.unlock();
+}
+
 void envPumpNetworkingAndDrawingFrame(lua_State *L) {
     ensureRobloxLogCapture(L);
     ensureAntiAfk(L);
@@ -4027,4 +4011,16 @@ void envResetRobloxAndDrawingState(void) {
     }
     gDrawings.clear();
     gRobloxLock.unlock();
+}
+
+void AethericSetFpsCap(int32_t fps) {
+    gCustomFpsCap.store(fps, std::memory_order_relaxed);
+    const auto *off = gEnvLua.offsets;
+    if (off && off->taskSchedulerTargetFpsPtr) {
+        *reinterpret_cast<int32_t *>(envAtRva(off->taskSchedulerTargetFpsPtr)) = fps;
+    }
+}
+
+int32_t AethericGetFpsCap(void) {
+    return gCustomFpsCap.load(std::memory_order_relaxed);
 }

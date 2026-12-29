@@ -13,5 +13,5 @@ for f in $(find src -name "*.mm"); do
 done
 wait
 for o in $objs; do test -s "$o" || { echo MISSING $o; exit 1; }; done
-"C:/Program Files/Windhawk/Compiler/bin/ld.lld.exe" -flavor darwin -arch arm64 -dylib -platform_version ios 14.0 16.5 -syslibroot "$SDK" -o ModMenu.dylib $objs $L/build/libluau_compiler.a -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework Security -framework UniformTypeIdentifiers -framework AVFoundation -F "$SDK/System/Cryptexes/OS/System/Library/Frameworks" -framework WebKit -lc++ -lSystem -install_name @executable_path/Frameworks/ModMenu.dylib
+"C:/Program Files/Windhawk/Compiler/bin/ld.lld.exe" -flavor darwin -arch arm64 -dylib -platform_version ios 14.0 16.5 -syslibroot "$SDK" -o troojinfromohio.dylib $objs $L/build/libluau_compiler.a -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework Security -framework UniformTypeIdentifiers -framework AVFoundation -F "$SDK/System/Cryptexes/OS/System/Library/Frameworks" -framework WebKit -lc++ -lSystem -install_name @executable_path/Frameworks/troojinfromohio.dylib
 echo BUILD_OK

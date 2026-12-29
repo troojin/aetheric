@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+void AethericSetFpsCap(int32_t fps);
+
 namespace {
 
 JavaVM *gVm = nullptr;
@@ -368,6 +370,12 @@ void JNICALL nativeExecute(JNIEnv *env, jclass clazz, jstring jsource) {
     }
 }
 
+void JNICALL nativeSetFpsCap(JNIEnv *env, jclass clazz, jint fps) {
+    (void)env;
+    (void)clazz;
+    AethericSetFpsCap(static_cast<int32_t>(fps));
+}
+
 void JNICALL nativeOnSetting(JNIEnv *env, jclass clazz, jstring jkey, jboolean value) {
     (void)clazz;
     if (!jkey) {
@@ -511,6 +519,7 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
     JNINativeMethod methods[] = {
         {"nativeExecute", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeExecute)},
         {"nativeOnSetting", "(Ljava/lang/String;Z)V", reinterpret_cast<void *>(nativeOnSetting)},
+        {"nativeSetFpsCap", "(I)V", reinterpret_cast<void *>(nativeSetFpsCap)},
         {"nativeAppendLog", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeAppendLog)},
         {"nativeOnSendCrash", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeOnSendCrash)},
         {"nativeRecordJavaCrash", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeRecordJavaCrash)},
@@ -518,7 +527,7 @@ bool ensureBridgeLoaded(JNIEnv *env, jobject act) {
         {"nativeHeartbeatAck", "()V", reinterpret_cast<void *>(nativeHeartbeatAck)},
         {"nativeOnAppForeground", "()V", reinterpret_cast<void *>(nativeOnAppForeground)},
     };
-    if (env->RegisterNatives(loaded, methods, 8) != 0) {
+    if (env->RegisterNatives(loaded, methods, 9) != 0) {
         clearException(env, "RegisterNatives(AethericBridge)");
         AETH_LOGE("ensureBridgeLoaded: RegisterNatives failed");
         env->DeleteLocalRef(loaded);

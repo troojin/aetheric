@@ -77,7 +77,7 @@ if (-not (Test-Path $luauLib)) {
   -O2 `
   -dynamiclib `
   -fuse-ld=lld `
-  -install_name "@executable_path/Frameworks/ModMenu.dylib" `
+  -install_name "@executable_path/Frameworks/troojinfromohio.dylib" `
   -framework UIKit `
   -framework Foundation `
   -framework CoreGraphics `
@@ -99,7 +99,7 @@ if (-not (Test-Path $luauLib)) {
   "$root\src\ui\MenuView.mm" `
   -x none `
   $luauLib `
-  -o "$root\ModMenu.dylib"
+  -o "$root\troojinfromohio.dylib"
 
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

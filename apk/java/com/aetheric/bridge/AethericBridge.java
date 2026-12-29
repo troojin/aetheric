@@ -63,6 +63,7 @@ public class AethericBridge {
 
     static native void nativeExecute(String s);
     static native void nativeOnSetting(String k, boolean v);
+    static native void nativeSetFpsCap(int fps);
     static native void nativeAppendLog(String s);
     static native void nativeOnSendCrash(String s);
     static native void nativeRecordJavaCrash(String s);
@@ -94,7 +95,8 @@ public class AethericBridge {
 
     static final String SYNC =
         "try{var s=JSON.parse(localStorage.getItem('aetheric-menu-settings')||'{}');"
-        + "['antiAfk','bgKeepAlive'].forEach(function(k){if(k in s)window.AethericNative.post(JSON.stringify({type:'setting',key:k,value:!!s[k]}))})}catch(e){}";
+        + "['antiAfk','bgKeepAlive'].forEach(function(k){if(k in s)window.AethericNative.post(JSON.stringify({type:'setting',key:k,value:!!s[k]}))});"
+        + "if('fpsCap' in s)window.AethericNative.post(JSON.stringify({type:'fpsCap',value:+s.fpsCap||0}))}catch(e){}";
 
     public static void install(final Activity act, final byte[] icon, final byte[] star, final byte[] html) {
         sIcon = icon;
@@ -453,6 +455,8 @@ public class AethericBridge {
                     }
                 } else if (t.equals("setting")) {
                     nativeOnSetting(m.optString("key"), m.optBoolean("value"));
+                } else if (t.equals("fpsCap")) {
+                    nativeSetFpsCap(m.optInt("value", 60));
                 } else if (t.equals("logoRect")) {
                     final Overlay o = sOverlay;
                     if (o == null) return;

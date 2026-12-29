@@ -34,6 +34,9 @@ bool envHasApi(void);
 uintptr_t envAtRva(uintptr_t rva);
 
 int envSafePCall(lua_State *L, int nargs, int nresults, int errfunc);
+int envCanYield(lua_State *L);
+int envCompileAndLoadYieldable(lua_State *L, const char *src, size_t len, const char *chunk, bool logErr);
+int envCompileCont(lua_State *L, int status);
 int envRaiseError(lua_State *L, const char *msg);
 int envYieldableCall(lua_State *L, int nargs, int nresults);
 
@@ -43,6 +46,7 @@ void envEnsureSubtable(lua_State *L, int rootIdx, const char *name);
 void envPushValueOrNil(lua_State *L, const AethericTValue *tv);
 
 bool envIsExecutorThread(lua_State *L);
+bool envIsCallerExecutorLua(lua_State *L);
 void envMarkExecutorThread(lua_State *L);
 void envMarkExecutorClosure(const void *cl);
 bool envIsExecutorClosurePtr(const void *cl);
@@ -63,9 +67,12 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx);
 int envHttpGetImpl(lua_State *L);
 int envHttpPostImpl(lua_State *L);
 int envHttpCont(lua_State *L, int status);
+void envClearNamecallHttpYield(lua_State *L);
 
 void envInstallEngineHooks(void);
 void envEnsureLazyLuaHooks(lua_State *L);
 void envPumpNetworkingAndDrawingFrame(lua_State *L);
 void envResetLibState(void);
 void envResetRobloxAndDrawingState(void);
+void AethericSetFpsCap(int32_t fps);
+int32_t AethericGetFpsCap(void);

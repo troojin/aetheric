@@ -8,7 +8,7 @@
 
 #include <dlfcn.h>
 #include <mutex>
-#include <mutex>
+#include <thread>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,36 +92,175 @@ static void *pinDebugTString(lua_State *L, const char *s, size_t len, uintptr_t 
     return ts;
 }
 
+static thread_local std::vector<lua_State *> gSyncResumeThreads;
+static int gOrigCoResumeRef = 0;
+static int gOrigCoCreateRef = 0;
+
+static void *currentRunningClosure(lua_State *L);
+
+static bool isSyncResumeThread(lua_State *L) {
+    for (lua_State *t : gSyncResumeThreads) {
+        if (t == L) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct SyncResumeGuard {
+    bool pushed = false;
+    explicit SyncResumeGuard(lua_State *co) {
+        if (co) {
+            gSyncResumeThreads.push_back(co);
+            pushed = true;
+        }
+    }
+    ~SyncResumeGuard() {
+        if (pushed && !gSyncResumeThreads.empty()) {
+            gSyncResumeThreads.pop_back();
+        }
+    }
+};
+
+static int l_coroutine_resume_wrap(lua_State *L) {
+    int nargs = gEnvLua.gettop(L);
+    if (gOrigCoResumeRef == 0) {
+        return envRaiseError(L, "coroutine.resume unavailable");
+    }
+    lua_State *co = nullptr;
+    if (nargs >= 1 && gEnvLua.type(L, 1) == AETHERIC_LUA_TTHREAD) {
+        auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, 1));
+        if (tv) {
+            co = reinterpret_cast<lua_State *>(tv->value);
+        }
+    }
+    SyncResumeGuard guard(co);
+    gEnvLua.getref(L, gOrigCoResumeRef);
+    gEnvLua.insert(L, 1);
+    if (envSafePCall(L, nargs, AETHERIC_LUA_MULTRET, 0) != 0) {
+        if (gEnvLua.lua_error) {
+            return gEnvLua.lua_error(L);
+        }
+        return envRaiseError(L, "coroutine.resume failed");
+    }
+    return gEnvLua.gettop(L);
+}
+
+static int l_coroutine_wrap_runner(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    uint8_t *cl = reinterpret_cast<uint8_t *>(currentRunningClosure(L));
+    if (!cl || *reinterpret_cast<uint8_t *>(cl + off->closureNupvalues) < 1 || gOrigCoResumeRef == 0) {
+        return envRaiseError(L, "coroutine wrapper missing thread");
+    }
+    auto *upv = reinterpret_cast<AethericTValue *>(cl + off->closureCUpvals);
+    if (upv[0].tt != AETHERIC_LUA_TTHREAD || !upv[0].value) {
+        return envRaiseError(L, "coroutine wrapper invalid thread");
+    }
+    lua_State *co = reinterpret_cast<lua_State *>(upv[0].value);
+    int nargs = gEnvLua.gettop(L);
+    gEnvLua.getref(L, gOrigCoResumeRef);
+    gEnvLua.insert(L, 1);
+    envPushValueOrNil(L, &upv[0]);
+    gEnvLua.insert(L, 2);
+    SyncResumeGuard guard(co);
+    if (envSafePCall(L, nargs + 1, AETHERIC_LUA_MULTRET, 0) != 0) {
+        if (gEnvLua.lua_error) {
+            return gEnvLua.lua_error(L);
+        }
+        return envRaiseError(L, "coroutine wrap error");
+    }
+    int nres = gEnvLua.gettop(L);
+    if (nres >= 1 && !gEnvLua.toboolean(L, 1)) {
+        if (nres >= 2) {
+            gEnvLua.pushvalue(L, 2);
+        } else {
+            gEnvLua.pushstring(L, "coroutine error");
+        }
+        if (gEnvLua.lua_error) {
+            return gEnvLua.lua_error(L);
+        }
+        return envRaiseError(L, "coroutine error");
+    }
+    if (nres >= 1) {
+        gEnvLua.remove(L, 1);
+    }
+    return gEnvLua.gettop(L);
+}
+
+static int l_coroutine_wrap_hook(lua_State *L) {
+    if (gOrigCoCreateRef == 0) {
+        return envRaiseError(L, "coroutine.create unavailable");
+    }
+    int nargs = gEnvLua.gettop(L);
+    if (nargs < 1) {
+        gEnvLua.pushnil(L);
+        nargs = 1;
+    }
+    gEnvLua.getref(L, gOrigCoCreateRef);
+    gEnvLua.pushvalue(L, 1);
+    if (envSafePCall(L, 1, 1, 0) != 0) {
+        if (gEnvLua.lua_error) {
+            return gEnvLua.lua_error(L);
+        }
+        return envRaiseError(L, "bad argument #1 to 'wrap' (function expected)");
+    }
+    gEnvLua.pushcclosurek(L, l_coroutine_wrap_runner, "wrap", 1, nullptr);
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
+        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
+    }
+    return 1;
+}
+
 static int envCanAllowYield(lua_State *L) {
     const auto *off = gEnvLua.offsets;
-    if (!L || !off || !gEnvLua.luaD_call) {
-        return 0;
-    }
-    uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
-    uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
-    if (nCcalls > baseCcalls) {
+    if (!L || !off || !gEnvLua.luaD_call || !off->callInfoStride || isSyncResumeThread(L)) {
         return 0;
     }
     uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
     uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
-    if (!ci || !baseCi || ci <= baseCi) {
+    uint8_t *firstFrame = baseCi ? (baseCi + off->callInfoStride) : nullptr;
+    if (!ci || !firstFrame || ci <= firstFrame) {
         return 0;
     }
-    uint8_t *prevCi = ci - off->callInfoStride;
-    auto *prevFunc = *reinterpret_cast<AethericTValue **>(prevCi + off->callInfoFunc);
-    if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
-        return 0;
-    }
-    uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
-    if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
-        if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
+    if (off->shortVersion && strncmp(off->shortVersion, "2.750.", 6) == 0) {
+        uint16_t nCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x78);
+        uint16_t baseCcalls = *reinterpret_cast<const uint16_t *>(reinterpret_cast<const uint8_t *>(L) + 0x7A);
+        if (nCcalls > baseCcalls) {
             return 0;
         }
     }
-    auto *curFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
-    auto *prevTop = *reinterpret_cast<AethericTValue **>(prevCi + 0x18);
-    if (curFunc && prevTop && curFunc >= prevTop) {
-        return 0;
+    auto *selfFunc = *reinterpret_cast<AethericTValue **>(ci + off->callInfoFunc);
+    if (selfFunc && selfFunc->tt == AETHERIC_LUA_TFUNCTION && selfFunc->value) {
+        uint8_t *selfCl = reinterpret_cast<uint8_t *>(selfFunc->value);
+        if (*reinterpret_cast<uint8_t *>(selfCl + off->closureIsC)) {
+            if (!off->closureCont || !*reinterpret_cast<void **>(selfCl + off->closureCont)) {
+                return 0;
+            }
+        }
+    }
+    int depth = 0;
+    for (uint8_t *cur = ci; cur > firstFrame; cur -= off->callInfoStride) {
+        if (++depth > 256) {
+            return 0;
+        }
+        uint8_t *prev = cur - off->callInfoStride;
+        auto *prevFunc = *reinterpret_cast<AethericTValue **>(prev + off->callInfoFunc);
+        if (!prevFunc || prevFunc->tt != AETHERIC_LUA_TFUNCTION || !prevFunc->value) {
+            return 0;
+        }
+        uint8_t *prevCl = reinterpret_cast<uint8_t *>(prevFunc->value);
+        if (*reinterpret_cast<uint8_t *>(prevCl + off->closureIsC)) {
+            if (!off->closureCont || !*reinterpret_cast<void **>(prevCl + off->closureCont)) {
+                return 0;
+            }
+        } else {
+            auto *curFunc = *reinterpret_cast<AethericTValue **>(cur + off->callInfoFunc);
+            auto *prevTop = *reinterpret_cast<AethericTValue **>(prev + 0x18);
+            if (curFunc && prevTop && curFunc >= prevTop) {
+                return 0;
+            }
+        }
     }
     return 1;
 }
@@ -845,12 +984,14 @@ static int performHookFunction(lua_State *L, int targetIdx, int hookIdx) {
             *reinterpret_cast<void **>(tCl + off->closureP) = *reinterpret_cast<void **>(shim + off->closureP);
             int envRef = gEnvLua.ref(L, -1);
             gEnvLua.settop(L, -2);
+            int oldEnvRef = 0;
             gEnvStateLock.lock();
-            if (gHookedClosures[tCl].hookEnvRef) {
-                gEnvLua.unref(L, gHookedClosures[tCl].hookEnvRef);
-            }
+            oldEnvRef = gHookedClosures[tCl].hookEnvRef;
             gHookedClosures[tCl].hookEnvRef = envRef;
             gEnvStateLock.unlock();
+            if (oldEnvRef) {
+                gEnvLua.unref(L, oldEnvRef);
+            }
         }
     }
 
@@ -958,6 +1099,196 @@ static int l_hookmetamethod(lua_State *L) {
     return rc;
 }
 
+struct PendingCompile {
+    bool done = false;
+    bool ok = false;
+    bool logErr = true;
+    std::string chunk;
+    std::string bc;
+    std::string err;
+};
+
+static std::mutex gCompileLock;
+static std::unordered_map<int, PendingCompile> gCompilePending;
+static int gCompileNextId = 1;
+static int gCompileWaitRef = 0;
+
+static int l_compile_poll(lua_State *L) {
+    int ok = 0;
+    int id = gEnvLua.tointegerx(L, 1, &ok);
+    int state = 0;
+    PendingCompile job;
+    {
+        std::lock_guard<std::mutex> lock(gCompileLock);
+        auto it = gCompilePending.find(id);
+        if (it == gCompilePending.end()) {
+            state = 0;
+        } else if (!it->second.done) {
+            state = 1;
+        } else {
+            state = 2;
+            job = std::move(it->second);
+            gCompilePending.erase(it);
+        }
+    }
+    if (state == 1) {
+        gEnvLua.pushinteger(L, 0);
+        return 1;
+    }
+    if (state == 0) {
+        gEnvLua.pushinteger(L, 2);
+        gEnvLua.pushstring(L, "compile lost");
+        return 2;
+    }
+    if (!job.ok) {
+        if (job.logErr) {
+            ModMenuManager::appendLog(std::string("Error: loadstring failed (") + job.err + ")");
+        }
+        gEnvLua.pushinteger(L, 2);
+        gEnvLua.pushlstring(L, job.err.data(), job.err.size());
+        return 2;
+    }
+    if (gEnvLua.load_compiled(L, job.chunk.c_str(), job.bc.data(), job.bc.size()) != 0) {
+        if (job.logErr) {
+            const char *err = gEnvLua.tolstring(L, -1, nullptr);
+            if (err) {
+                ModMenuManager::appendLog(std::string("Error: loadstring failed (") + err + ")");
+            }
+        }
+        gEnvLua.pushinteger(L, 2);
+        gEnvLua.insert(L, -2);
+        return 2;
+    }
+    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
+        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
+    }
+    gEnvLua.pushinteger(L, 1);
+    gEnvLua.insert(L, -2);
+    return 2;
+}
+
+static void prepareCompileWait(lua_State *L) {
+    static const char kSrc[] =
+        "local poll = ... "
+        "local w = (task and task.wait) or wait "
+        "if type(w) ~= \"function\" then return nil end "
+        "return function(id) "
+        "while true do "
+        "local st, v = poll(id) "
+        "if st == 1 then return v end "
+        "if st == 2 then return nil, v end "
+        "w() "
+        "end "
+        "end";
+    int savedTop = gEnvLua.gettop(L);
+    if (gEnvLua.compile_and_load(L, kSrc, sizeof(kSrc) - 1, "=compilewait") != 0) {
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+    if (gRenvRef != 0 && gEnvLua.getref && gEnvLua.setfenv) {
+        gEnvLua.getref(L, gRenvRef);
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+            gEnvLua.setfenv(L, -2);
+        } else {
+            gEnvLua.settop(L, -2);
+        }
+    }
+    gEnvLua.pushcclosurek(L, l_compile_poll, "compile_poll", 0, nullptr);
+    if (envSafePCall(L, 1, 1, 0) != 0) {
+        gEnvLua.settop(L, savedTop);
+        return;
+    }
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
+        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
+        gCompileWaitRef = gEnvLua.ref(L, -1);
+    }
+    gEnvLua.settop(L, savedTop);
+}
+
+static int startCompileJob(std::string src, std::string chunk, bool logErr) {
+    int id;
+    {
+        std::lock_guard<std::mutex> lock(gCompileLock);
+        if (gCompilePending.size() > 128) {
+            for (auto it = gCompilePending.begin(); it != gCompilePending.end();) {
+                it = it->second.done ? gCompilePending.erase(it) : std::next(it);
+            }
+        }
+        id = gCompileNextId++;
+        auto &entry = gCompilePending[id];
+        entry.logErr = logErr;
+        entry.chunk = std::move(chunk);
+    }
+    auto compileFn = gEnvLua.compile_to_bc;
+    std::thread([id, compileFn, src = std::move(src)]() {
+        struct Out { std::string bc; std::string err; } out;
+        int rc = compileFn(
+            src.data(), src.size(),
+            [](const char *bc, size_t bcLen, void *ud) {
+                reinterpret_cast<Out *>(ud)->bc.assign(bc, bcLen);
+            },
+            [](const char *err, size_t errLen, void *ud) {
+                reinterpret_cast<Out *>(ud)->err.assign(err, errLen);
+            },
+            &out);
+        std::lock_guard<std::mutex> lock(gCompileLock);
+        auto it = gCompilePending.find(id);
+        if (it != gCompilePending.end()) {
+            it->second.ok = (rc == 0 && !out.bc.empty());
+            it->second.bc = std::move(out.bc);
+            it->second.err = std::move(out.err);
+            it->second.done = true;
+        }
+    }).detach();
+    return id;
+}
+
+static int compileAndLoadYieldableImpl(lua_State *L, const char *src, size_t len, const char *chunk, bool logErr) {
+    const char *safeChunk = (chunk && chunk[0]) ? chunk : "=loadstring";
+    if (len > 16384 && envCanAllowYield(L) && gEnvLua.compile_to_bc && gEnvLua.load_compiled) {
+        std::string srcCopy(src, len);
+        std::string chunkCopy(safeChunk);
+        if (gCompileWaitRef == 0) {
+            prepareCompileWait(L);
+        }
+        if (gCompileWaitRef != 0) {
+            int id = startCompileJob(std::move(srcCopy), std::move(chunkCopy), logErr);
+            gEnvLua.settop(L, 0);
+            gEnvLua.getref(L, gCompileWaitRef);
+            gEnvLua.pushinteger(L, id);
+            void *fn = gEnvLua.toobject(L, 1);
+            gEnvLua.luaD_call(L, fn, AETHERIC_LUA_MULTRET, 1);
+            const auto *off = gEnvLua.offsets;
+            uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
+            if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
+                return -1;
+            }
+            return gEnvLua.gettop(L);
+        }
+    }
+    if (gEnvLua.compile_and_load(L, src, len, safeChunk) != 0) {
+        if (logErr) {
+            const char *err = gEnvLua.tolstring(L, -1, nullptr);
+            if (err) {
+                ModMenuManager::appendLog(std::string("Error: loadstring failed (") + err + ")");
+            }
+        }
+        gEnvLua.pushnil(L);
+        gEnvLua.insert(L, -2);
+        return 2;
+    }
+    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
+    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
+        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
+    }
+    return 1;
+}
+
 static int l_loadstring(lua_State *L) {
     AethericCrashReporter::setBreadcrumb("lua:loadstring");
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TSTRING) {
@@ -972,21 +1303,7 @@ static int l_loadstring(lua_State *L) {
     if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TSTRING) {
         chunk = gEnvLua.tolstring(L, 2, nullptr);
     }
-    if (gEnvLua.compile_and_load(L, src, len, chunk) != 0) {
-        const char *err = gEnvLua.tolstring(L, -1, nullptr);
-        if (err) {
-            ModMenuManager::appendLog(std::string("Error: loadstring failed (") + err + ")");
-        }
-        gEnvLua.pushnil(L);
-        gEnvLua.insert(L, -2);
-        return 2;
-    }
-    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
-    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
-        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
-    }
-    return 1;
+    return compileAndLoadYieldableImpl(L, src, len, chunk, true);
 }
 
 static int l_getgenv(lua_State *L) {
@@ -1014,7 +1331,8 @@ static bool gcCollectVisitor(void *context, void *page, void *gco) {
     (void)page;
     auto *ctx = reinterpret_cast<GcCollectCtx *>(context);
     uint8_t *obj = reinterpret_cast<uint8_t *>(gco);
-    if ((obj[0] & ctx->otherWhite & 3) != 0) {
+    uint8_t markedOff = (gEnvLua.offsets && gEnvLua.offsets->globalGcStopped) ? 2 : 0;
+    if ((obj[markedOff] & ctx->otherWhite & 3) != 0) {
         return false;
     }
     uint8_t tt = obj[1];
@@ -1027,16 +1345,18 @@ static bool gcCollectVisitor(void *context, void *page, void *gco) {
 static void pushCollectedGcTable(lua_State *L, bool includeTables) {
     const auto *off = gEnvLua.offsets;
     uint8_t *gPtr = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateGlobal);
-    uint8_t curWhite = gPtr ? gPtr[0x58] : 0;
-    GcCollectCtx ctx{static_cast<uint8_t>(curWhite ^ 3), includeTables, {}};
+    uint32_t stoppedOff = (off && off->globalGcStopped) ? off->globalGcStopped : 0x59;
+    uint32_t whiteOff = (off && off->globalGcStopped) ? (off->globalGcStopped + 2) : 0x58;
+    uint8_t curWhite = gPtr ? gPtr[whiteOff] : 0;
+    GcCollectCtx ctx{static_cast<uint8_t>((curWhite ^ 3) & 3), includeTables, {}};
     ctx.items.reserve(512);
     if (gEnvLua.visitgco) {
         gEnvLua.visitgco(L, &ctx, gcCollectVisitor);
     }
     uint8_t savedStopped = 0;
     if (gPtr) {
-        savedStopped = gPtr[0x59];
-        gPtr[0x59] = 1;
+        savedStopped = gPtr[stoppedOff];
+        gPtr[stoppedOff] = 1;
     }
     gEnvLua.createtable(L, static_cast<int>(ctx.items.size()), 0);
     int tblIdx = gEnvLua.gettop(L);
@@ -1050,7 +1370,7 @@ static void pushCollectedGcTable(lua_State *L, bool includeTables) {
         gEnvLua.rawseti(L, tblIdx, ++idx);
     }
     if (gPtr) {
-        gPtr[0x59] = savedStopped;
+        gPtr[stoppedOff] = savedStopped;
     }
 }
 
@@ -1369,7 +1689,7 @@ static int l_setthreadidentity(lua_State *L) {
 
 static int l_identifyexecutor(lua_State *L) {
     gEnvLua.pushstring(L, "Aetheric");
-    gEnvLua.pushstring(L, "2.09");
+    gEnvLua.pushstring(L, "3.00");
     return 2;
 }
 
@@ -2214,6 +2534,11 @@ int envYieldableCall(lua_State *L, int nargs, int nresults) {
     return (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) ? -1 : 0;
 }
 
+int envCompileCont(lua_State *L, int status) {
+    (void)status;
+    return gEnvLua.gettop(L);
+}
+
 void envRegisterFunction(lua_State *L, int tableIdx, const char *name, lua_CFunction fn, lua_Continuation cont, int nup) {
     if (tableIdx < 0 && tableIdx > -10000) {
         tableIdx = gEnvLua.gettop(L) + tableIdx + 1 - nup;
@@ -2284,6 +2609,30 @@ bool envIsExecutorThread(lua_State *L) {
     uint64_t caps = *reinterpret_cast<uint64_t *>(extra + off->extraCapabilities);
     void *scriptPtr = *reinterpret_cast<void **>(extra + off->extraScript);
     return (caps & AETHERIC_EXECUTOR_CAP_BIT) != 0 && scriptPtr == nullptr;
+}
+
+bool envIsCallerExecutorLua(lua_State *L) {
+    const auto *off = gEnvLua.offsets;
+    if (!L || !off || !off->callInfoStride) {
+        return false;
+    }
+    uint8_t *ci = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateCi);
+    uint8_t *baseCi = *reinterpret_cast<uint8_t **>(reinterpret_cast<uint8_t *>(L) + off->luaStateBaseCi);
+    if (!ci || !baseCi || ci <= baseCi) {
+        return false;
+    }
+    int depth = 0;
+    for (uint8_t *cur = ci; cur > baseCi && depth < 64; cur -= off->callInfoStride, depth++) {
+        auto *fv = *reinterpret_cast<AethericTValue **>(cur + off->callInfoFunc);
+        if (!fv || fv->tt != AETHERIC_LUA_TFUNCTION || !fv->value) {
+            continue;
+        }
+        const uint8_t *cl = reinterpret_cast<const uint8_t *>(fv->value);
+        if (!*reinterpret_cast<const uint8_t *>(cl + off->closureIsC)) {
+            return envIsExecutorClosurePtr(cl);
+        }
+    }
+    return false;
 }
 
 void envMarkExecutorThread(lua_State *L) {
@@ -2486,6 +2835,36 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     gEnvLua.setfield(L, envIdx, "debug");
     gEnvLua.settop(L, envIdx);
 
+    gEnvLua.getref(L, gRenvRef);
+    gEnvLua.getfield(L, -1, "coroutine");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int rCoIdx = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, rCoIdx, "resume");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+            gOrigCoResumeRef = gEnvLua.ref(L, -1);
+        }
+        gEnvLua.settop(L, rCoIdx);
+        gEnvLua.getfield(L, rCoIdx, "create");
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
+            gOrigCoCreateRef = gEnvLua.ref(L, -1);
+        }
+        gEnvLua.settop(L, rCoIdx);
+        if (gOrigCoResumeRef != 0) {
+            gEnvLua.createtable(L, 0, 4);
+            int eCoIdx = gEnvLua.gettop(L);
+            gEnvLua.createtable(L, 0, 1);
+            gEnvLua.pushvalue(L, rCoIdx);
+            gEnvLua.setfield(L, -2, "__index");
+            gEnvLua.setmetatable(L, eCoIdx);
+            envRegisterFunction(L, eCoIdx, "resume", l_coroutine_resume_wrap);
+            if (gOrigCoCreateRef != 0) {
+                envRegisterFunction(L, eCoIdx, "wrap", l_coroutine_wrap_hook);
+            }
+            gEnvLua.setfield(L, envIdx, "coroutine");
+        }
+    }
+    gEnvLua.settop(L, envIdx);
+
     gEnvLua.getfield(L, envIdx, "bit32");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
         int b32Idx = gEnvLua.gettop(L);
@@ -2538,7 +2917,7 @@ static void registerEnvAPIProtected(lua_State *L, void *ud) {
     envRegisterAliases(L, kRestoreFunctionAliases, 1, l_restorefunction);
     envRegisterAliases(L, kIsFunctionHookedAliases, 1, l_isfunctionhooked);
     envRegisterAliases(L, kHookMetamethodAliases, 1, l_hookmetamethod);
-    envRegisterAliases(L, kLoadstringAliases, 1, l_loadstring);
+    envRegisterAliases(L, kLoadstringAliases, 1, l_loadstring, envCompileCont);
     envRegisterAliases(L, kGetgenvAliases, 1, l_getgenv);
     envRegisterAliases(L, kGetrenvAliases, 1, l_getrenv);
     envRegisterAliases(L, kGetregAliases, 3, l_getreg);
@@ -2656,6 +3035,14 @@ void AethericPushGenv(lua_State *L) {
     gEnvLua.getref(L, gGenvRef);
 }
 
+int envCanYield(lua_State *L) {
+    return envCanAllowYield(L);
+}
+
+int envCompileAndLoadYieldable(lua_State *L, const char *src, size_t len, const char *chunk, bool logErr) {
+    return compileAndLoadYieldableImpl(L, src, len, chunk, logErr);
+}
+
 void AethericResetEnvAPI(void) {
     gEnvStateLock.lock();
     gHookedClosures.clear();
@@ -2667,6 +3054,13 @@ void AethericResetEnvAPI(void) {
     gPinnedDebugStrRefs.clear();
     gEnvStateLock.unlock();
     gHookTrampolineProtoRef = 0;
+    {
+        std::lock_guard<std::mutex> lock(gCompileLock);
+        gCompilePending.clear();
+    }
+    gCompileWaitRef = 0;
+    gOrigCoResumeRef = 0;
+    gOrigCoCreateRef = 0;
     gGenvRef = 0;
     gRenvRef = 0;
     gEnvRegistered = false;

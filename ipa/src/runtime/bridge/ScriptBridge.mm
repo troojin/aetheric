@@ -2,11 +2,13 @@
 #import <mach-o/dyld.h>
 #import <os/lock.h>
 #include <atomic>
+#include <chrono>
 #import <pthread.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
 #include <string>
+#include <thread>
 #include <vector>
 #include "Luau/Allocator.h"
 #include "Luau/Ast.h"
@@ -22,6 +24,8 @@
 #import "ui/MenuView.h"
 #import "crash/CrashReporter.h"
 #import "runtime/network/Networking.h"
+
+int32_t AethericGetFpsCap(void);
 
 namespace {
 
@@ -445,11 +449,6 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
         [AethericCrashReporter setBreadcrumb:bc];
     }
     for (uint32_t pi = 0; pi < protoCount; pi++) {
-        if ((pi & 7) == 0) {
-            char bp[64];
-            snprintf(bp, sizeof(bp), "ls:proto %u/%u", pi, protoCount);
-            [AethericCrashReporter setBreadcrumb:bp];
-        }
         size_t protoEnd = len;
         if (version >= 12) {
             uint32_t protoBytes = 0;
@@ -614,6 +613,12 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                         uint8_t nups = protos[pid][off->protoNups];
                         uint8_t *subCl = reinterpret_cast<uint8_t *>(gAPI.luaFNewLclosure(L, static_cast<int>(nups), env, protos[pid]));
                         if (subCl) {
+                            for (uint8_t u = 0; u < nups; u++) {
+                                auto *uTv = reinterpret_cast<BridgeTValue *>(subCl + off->closureLUprefs) + u;
+                                uTv->value = 0;
+                                uTv->extra = 0;
+                                uTv->tt = AETHERIC_LUA_TNIL;
+                            }
                             tv->value = reinterpret_cast<uint64_t>(subCl);
                             tv->tt = AETHERIC_LUA_TFUNCTION;
                             gEnvAPI.pushnil(L);
@@ -648,13 +653,21 @@ static int bridgeDeserializeBytecode(lua_State *L, const char *chunkname, const 
                             gEnvAPI.settop(L, -2);
                             return 1;
                         }
-                        if (kIdx < sizek && cVal < sizek && gEnvAPI.rawset && gEnvAPI.pushnil) {
+                        if (kIdx < sizek && (cVal < sizek || cVal == 0xFFFFFFFFu) && gEnvAPI.rawset && gEnvAPI.pushnil) {
                             gEnvAPI.pushnil(L);
                             auto *kTv = reinterpret_cast<BridgeTValue *>(gEnvAPI.toobject(L, -1));
                             if (kTv) *kTv = kPtr[kIdx];
                             gEnvAPI.pushnil(L);
                             auto *vTv = reinterpret_cast<BridgeTValue *>(gEnvAPI.toobject(L, -1));
-                            if (vTv) *vTv = kPtr[cVal];
+                            if (vTv) {
+                                if (cVal < sizek) {
+                                    *vTv = kPtr[cVal];
+                                } else {
+                                    vTv->value = 0;
+                                    vTv->extra = 0;
+                                    vTv->tt = AETHERIC_LUA_TNUMBER;
+                                }
+                            }
                             gEnvAPI.rawset(L, tblIdx);
                         }
                     }
@@ -1067,6 +1080,27 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
         cb(bc.data(), bc.size(), ud);
         return 0;
     };
+    gEnvAPI.compile_to_bc = [](const char *src, size_t srcLen, void (*onOk)(const char *bc, size_t bcLen, void *ud), void (*onErr)(const char *err, size_t errLen, void *ud), void *ud) -> int {
+        if (!src || !onOk) return 1;
+        std::string bc;
+        std::string err;
+        if (!compileForRoblox(src, srcLen, bc, err)) {
+            if (err.empty()) err = "compile error";
+            if (onErr) onErr(err.data(), err.size(), ud);
+            return 1;
+        }
+        onOk(bc.data(), bc.size(), ud);
+        return 0;
+    };
+    gEnvAPI.load_compiled = [](lua_State *L, const char *chunkname, const char *bc, size_t bcLen) -> int {
+        if (!L || !bc || bcLen == 0) {
+            if (gEnvAPI.pushstring) gEnvAPI.pushstring(L, "empty bytecode");
+            return 1;
+        }
+        std::string loadErr;
+        std::string bcStr(bc, bcLen);
+        return bridgeLoadCompiled(L, (chunkname && chunkname[0]) ? chunkname : "=loadstring", bcStr, loadErr);
+    };
     gEnvAPI.lua_error = reinterpret_cast<decltype(gEnvAPI.lua_error)>(at(off->luaError));
     gEnvAPI.task_spawn = reinterpret_cast<decltype(gEnvAPI.task_spawn)>(at(off->taskSpawn));
     gEnvAPI.sandbox_thread = reinterpret_cast<decltype(gEnvAPI.sandbox_thread)>(at(off->sandboxThread));
@@ -1212,7 +1246,7 @@ static bool compileForRoblox(const char *src, size_t len, std::string &outByteco
     if (len > 4096) {
         pthread_attr_t attr;
         if (pthread_attr_init(&attr) == 0) {
-            pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
+            pthread_attr_setstacksize(&attr, len > 65536 ? (16u * 1024u * 1024u) : (8u * 1024u * 1024u));
             pthread_t tid = nullptr;
             int rc = pthread_create(&tid, &attr, compileForRobloxThreadEntry, &job);
             pthread_attr_destroy(&attr);
@@ -1734,6 +1768,19 @@ static uint64_t hook_whsj_step(void *job, const void *stats) {
         executeOneOnVMThread(L, std::move(nextScript));
     }
     [AethericCrashReporter setBreadcrumb:"whsj:idle"];
+    int32_t cap = AethericGetFpsCap();
+    if (cap > 0) {
+        using clock = std::chrono::steady_clock;
+        static std::atomic<int64_t> sNextNs{0};
+        int64_t interval = 1000000000LL / cap;
+        int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch()).count();
+        int64_t target = sNextNs.load(std::memory_order_relaxed);
+        if (target > now && target - now <= interval) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(target - now));
+            now = target;
+        }
+        sNextNs.store(now + interval, std::memory_order_relaxed);
+    }
     return res;
 }
 
@@ -1952,14 +1999,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
 
     NSString *sourceCopy = [source copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *fetchErr = nil;
-        NSString *resolved = preprocessHttpLoadstrings(sourceCopy, &fetchErr);
-        if (!resolved) {
-            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
-            [AethericCrashReporter reportExecError:@"fetch" message:fetchErr ?: @"HTTP fetch failed"];
-            return;
-        }
-        NSData *utf8Data = [resolved dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *utf8Data = [sourceCopy dataUsingEncoding:NSUTF8StringEncoding];
         if (!utf8Data || utf8Data.length == 0) {
             [ModMenuManager appendLog:@"Error: Empty or invalid UTF-8 script"];
             return;

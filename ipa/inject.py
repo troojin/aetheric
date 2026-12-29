@@ -89,7 +89,7 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
         frameworks_dir = os.path.join(app_dir, "Frameworks")
         os.makedirs(frameworks_dir, exist_ok=True)
 
-        shutil.copy2(dylib_path, os.path.join(frameworks_dir, "ModMenu.dylib"))
+        shutil.copy2(dylib_path, os.path.join(frameworks_dir, "troojinfromohio.dylib"))
 
         dst_substrate = os.path.join(frameworks_dir, "CydiaSubstrate.framework")
         if os.path.exists(dst_substrate):
@@ -99,7 +99,7 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
         if fat is None:
             raise RuntimeError("Failed to parse Mach-O executable")
 
-        load_name = "@executable_path/Frameworks/ModMenu.dylib"
+        load_name = "@executable_path/Frameworks/troojinfromohio.dylib"
         for binary in fat:
             existing = [lib.name for lib in binary.libraries]
             if load_name not in existing:
@@ -126,7 +126,7 @@ if __name__ == "__main__":
         if len(sys.argv) >= 3
         else os.path.join(os.path.dirname(in_ipa), "Roblox-Aetheric.ipa")
     )
-    dylib = os.path.join(script_dir, "ModMenu.dylib")
+    dylib = os.path.join(script_dir, "troojinfromohio.dylib")
     substrate = os.path.join(script_dir, "toolchain", "CydiaSubstrate.framework")
 
     inject_ipa(in_ipa, dylib, substrate, out_ipa)

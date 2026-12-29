@@ -11,6 +11,7 @@ import {
 import { BotCommand, commands } from './commands/index.js';
 import { startReportServer } from './reports.js';
 import { handleReactionVerify, JOIN_ROLE_ID } from './verify.js';
+import { registerAntiNuke } from './security/antiNuke.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
@@ -26,11 +27,14 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildModeration,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildMessageReactions,
   ],
   partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
+
+registerAntiNuke(client);
 
 client.once(Events.ClientReady, async (readyClient) => {
   const rest = new REST().setToken(token);

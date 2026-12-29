@@ -104,6 +104,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 .hero-hi { padding: 10px 0 10px 8px; min-width: 0; align-self: start; }
 .hero-hi h1 { font-size: 30px; font-weight: 650; line-height: 1.12; letter-spacing: -0.025em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .hero-hi p { font-size: 14px; color: rgba(255, 255, 255, 0.9); }
+.ny-count { margin-top: 8px; display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(255, 210, 74, 0.16); border: 1px solid rgba(255, 210, 74, 0.4); color: #ffd24a !important; font-size: 12.5px !important; font-weight: 600; font-variant-numeric: tabular-nums; }
 .hero-time { display: flex; align-items: baseline; gap: 12px; }
 .hero-time span { display: inline-block; }
 #heroTemp:empty { display: none; }
@@ -356,7 +357,27 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 .spinner { width: 22px; height: 22px; border: 2.5px solid var(--raise-2); border-top-color: var(--sky); border-radius: 50%; animation: spin 0.75s linear infinite; }
 .spinner.sm { width: 18px; height: 18px; border-width: 2px; }
 .more-load { display: flex; justify-content: center; padding: 18px 0 24px; }
-.discord-btn { width: 100%; height: 46px; font-size: 15px; }
+#tour { position: fixed; inset: 0; z-index: 100; touch-action: none; }
+#tour.nohole .t-hole, #tour.nohole .t-arrow { display: none; }
+.t-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.35); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); transition: clip-path 0.3s var(--ease); }
+.t-hole { position: absolute; border-radius: 14px; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 0 24px rgba(255, 255, 255, 0.18); pointer-events: none; transition: left 0.3s var(--ease), top 0.3s var(--ease), width 0.3s var(--ease), height 0.3s var(--ease); }
+.t-card { position: absolute; width: min(290px, calc(100vw - 24px)); background: #0b0b0b; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55); transition: left 0.3s var(--ease), top 0.3s var(--ease), opacity 0.2s; }
+.t-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.t-title { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+.t-count { font-size: 11.5px; color: rgba(255, 255, 255, 0.4); font-variant-numeric: tabular-nums; }
+.t-desc { font-size: 13.5px; color: rgba(255, 255, 255, 0.68); line-height: 1.45; }
+.t-bar { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); margin: 8px 0 4px; overflow: hidden; }
+.t-bar i { display: block; height: 100%; background: #fff; border-radius: 2px; transition: width 0.3s var(--ease); }
+.t-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.t-nav { display: flex; gap: 6px; margin-left: auto; }
+.t-foot button { height: 36px; padding: 0 16px; border-radius: 12px; font-size: 13.5px; font-weight: 600; }
+.t-skip { background: transparent; color: rgba(255, 255, 255, 0.5); padding: 0 4px !important; }
+.t-back { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.t-next { background: #fff; color: #000; }
+.t-arrow { position: absolute; width: 12px; height: 12px; background: #0b0b0b; transform: rotate(45deg); }
+.t-arrow.up { top: -7px; border-left: 1px solid rgba(255, 255, 255, 0.12); border-top: 1px solid rgba(255, 255, 255, 0.12); }
+.t-arrow.down { bottom: -7px; border-right: 1px solid rgba(255, 255, 255, 0.12); border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.discord-btn { width: 100%; height: 46px; font-size: 15px; position: relative; z-index: 2; pointer-events: auto; -webkit-tap-highlight-color: transparent; }
 .login-status { min-height: 18px; font-size: 13px; color: rgba(255, 255, 255, 0.7); text-align: center; }
 
 .floating-logo { position: fixed; width: 48px; height: 48px; border-radius: 15px; background: var(--rail); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; z-index: 35; touch-action: none; }
@@ -522,6 +543,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 }
 
 [data-season="christmas"] { --corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Cpath d='M7 27C8 13 17 3 27 4c8 1 12 8 12 15-4-4-8-4-10-1 2 3 4 6 4 9z' fill='%23d8232f'/%3E%3Cpath d='M7 27C8 13 17 3 27 4c-8 3-13 12-13 23z' fill='%23a91522'/%3E%3Ccircle cx='39' cy='21' r='4.5' fill='%23fff'/%3E%3Crect x='3' y='24' width='34' height='9' rx='4.5' fill='%23fff'/%3E%3Cpath d='M6 31h28' stroke='%23d5dde6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E"); --lights-a: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Cpath d='M0 2Q28 11 56 2Q84 11 112 2' fill='none' stroke='%235a5a5a' stroke-width='1.3'/%3E%3Crect x='12.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M14 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ff4b4b'/%3E%3Crect x='68.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M70 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%234da3ff'/%3E%3C/svg%3E"); --lights-b: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Crect x='40.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M42 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%233ddc75'/%3E%3Crect x='96.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M98 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ffc83d'/%3E%3C/svg%3E"); }
+[data-season="newyear"] { --corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Cpath d='M9 31L22 5l13 26z' fill='%237c5cff'/%3E%3Cpath d='M9 31L22 5l-4 26z' fill='%235a3fd6'/%3E%3Cpath d='M13.500 22l17-.1 2.200 5.500H11.300z' fill='%23ffd24a'/%3E%3Cpath d='M7 31h30' stroke='%23ffd24a' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='22' cy='5' r='4' fill='%23ffd24a'/%3E%3C/svg%3E"); --lights-a: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Cpath d='M0 2Q28 11 56 2Q84 11 112 2' fill='none' stroke='%235a5a5a' stroke-width='1.3'/%3E%3Crect x='12.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M14 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ffd24a'/%3E%3Crect x='68.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M70 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ffffff'/%3E%3C/svg%3E"); --lights-b: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Crect x='40.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M42 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23c9a8ff'/%3E%3Crect x='96.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M98 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ffd24a'/%3E%3C/svg%3E"); }
 [data-season="halloween"] { --corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='36' viewBox='0 0 40 36'%3E%3Cpath d='M19 9c0-4 1-6 5-7l1 3c-2 1-2 2-2 5z' fill='%235d8a35'/%3E%3Cellipse cx='11' cy='21' rx='9' ry='11.5' fill='%23d9660f'/%3E%3Cellipse cx='29' cy='21' rx='9' ry='11.5' fill='%23d9660f'/%3E%3Cellipse cx='20' cy='21' rx='10' ry='12.5' fill='%23f5831f'/%3E%3Cpath d='M10 19l4-5 3 5zM23 19l3-5 4 5z' fill='%232a1204'/%3E%3Cpath d='M9 24c3 2 5 2 7 1l2 2 2-2h3l2 2 2-2c2 0 3 0 5-1-2 6-6 8-11 8S11 30 9 24z' fill='%232a1204'/%3E%3C/svg%3E"); --lights-a: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Cpath d='M0 2Q28 11 56 2Q84 11 112 2' fill='none' stroke='%235a5a5a' stroke-width='1.3'/%3E%3Cg transform='translate(7 5.500)'%3E%3Crect x='6' y='-1' width='2' height='3' fill='%235d8a35'/%3E%3Cellipse cx='4' cy='7' rx='3.600' ry='5' fill='%23d9660f'/%3E%3Cellipse cx='10' cy='7' rx='3.600' ry='5' fill='%23d9660f'/%3E%3Cellipse cx='7' cy='7' rx='4' ry='5.400' fill='%23f5831f'/%3E%3Cpath d='M3.500 6.500l1.500-2 1.500 2zM7.700 6.500l1.500-2 1.500 2zM4 8.500h6c-.5 2-5.500 2-6 0z' fill='%232a1204'/%3E%3C/g%3E%3Cg transform='translate(63 5.500)'%3E%3Crect x='6' y='-1' width='2' height='3' fill='%235d8a35'/%3E%3Cellipse cx='4' cy='7' rx='3.600' ry='5' fill='%23d9660f'/%3E%3Cellipse cx='10' cy='7' rx='3.600' ry='5' fill='%23d9660f'/%3E%3Cellipse cx='7' cy='7' rx='4' ry='5.400' fill='%23f5831f'/%3E%3Cpath d='M3.500 6.500l1.500-2 1.500 2zM7.700 6.500l1.500-2 1.500 2zM4 8.500h6c-.5 2-5.500 2-6 0z' fill='%232a1204'/%3E%3C/g%3E%3C/svg%3E"); --lights-b: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='20' viewBox='0 0 112 20'%3E%3Crect x='40.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M42 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23a970ff'/%3E%3Crect x='96.4' y='4.6' width='3.2' height='3' fill='%23555'/%3E%3Cpath d='M98 16.6c-3-1.500-3.800-4-3.400-6.200.3-1.600 1.600-2.800 3.400-2.800s3.100 1.200 3.400 2.800c.4 2.200-.4 4.700-3.400 6.200z' fill='%23ff9a3d'/%3E%3C/svg%3E"); }
 [data-season] :is(.card, .hero, .hub-card:not(.skeleton), .modal-card, .loader-card, .floating-logo)::after { content: ""; position: absolute; z-index: 5; top: -20px; right: -11px; width: 40px; height: 33px; background: var(--corner) center / contain no-repeat; --tilt: 27deg; transform: rotate(var(--tilt)); pointer-events: none; animation: settle 0.6s var(--ease) 0.12s both; }
 [data-season="halloween"] :is(.card, .hero, .hub-card:not(.skeleton), .modal-card, .loader-card, .floating-logo)::after { top: -17px; right: -7px; width: 30px; height: 27px; --tilt: 12deg; }
@@ -529,6 +551,12 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 [data-season] .main-area { padding-top: calc(max(14px, env(safe-area-inset-top, 0px)) + 22px); }
 [data-season] .main-area::before, [data-season] .main-area::after { content: ""; position: absolute; z-index: -1; left: 0; right: 0; top: env(safe-area-inset-top, 0px); height: 20px; background: var(--lights-a) 0 0 / 112px 20px repeat-x; pointer-events: none; animation: glow 2.4s ease-in-out infinite; }
 [data-season] .main-area::after { background-image: var(--lights-b); animation-delay: -1.2s; }
+[data-season].season-out :is(.card, .hero, .hub-card:not(.skeleton), .modal-card, .loader-card, .floating-logo)::after { animation: popOut 0.4s var(--ease) both; }
+[data-season].season-out .main-area::before, [data-season].season-out .main-area::after { animation: lightsOut 0.45s var(--ease) both; }
+[data-season].season-out .hero-fx { animation: fadeOut 0.4s ease both; }
+@keyframes popOut { to { transform: rotate(var(--tilt)) translateY(-16px) scale(0.3); opacity: 0; } }
+@keyframes lightsOut { to { transform: translateY(-22px); opacity: 0; } }
+@keyframes fadeOut { to { opacity: 0; } }
 @keyframes settle { 0% { transform: rotate(calc(var(--tilt) - 26deg)) translateY(-12px); opacity: 0; } 55% { transform: rotate(calc(var(--tilt) + 9deg)); opacity: 1; } 100% { transform: rotate(var(--tilt)); } }
 @keyframes glow { 50% { opacity: 0.45; } }
 [data-season] .modal-overlay { padding-top: 26px; }
@@ -536,6 +564,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 [data-season] .hub-grid { padding: 14px 8px 12px 0; gap: 18px 14px; }
 .hero-fx { position: absolute; inset: 0; z-index: -1; overflow: hidden; border-radius: inherit; pointer-events: none; }
 [data-season="christmas"] .hero-fx::before { content: ""; position: absolute; left: 0; right: 0; top: -200px; bottom: 0; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='200' viewBox='0 0 260 200'%3E%3Ccircle cx='165' cy='71' r='2' fill='%23fff' opacity='0.9'/%3E%3Ccircle cx='247' cy='172' r='1' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='204' cy='69' r='1' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='34' cy='101' r='2.4' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='103' cy='145' r='1' fill='%23fff' opacity='0.9'/%3E%3Ccircle cx='69' cy='9' r='1.4' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='77' cy='52' r='2.4' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='201' cy='24' r='1.4' fill='%23fff' opacity='0.9'/%3E%3Ccircle cx='164' cy='119' r='1.4' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='6' cy='7' r='1.4' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='251' cy='48' r='1.4' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='86' cy='56' r='1.4' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='246' cy='182' r='1.4' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='82' cy='11' r='2' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='48' cy='43' r='2' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='90' cy='83' r='1' fill='%23fff' opacity='0.9'/%3E%3Ccircle cx='179' cy='187' r='2' fill='%23fff' opacity='0.5'/%3E%3Ccircle cx='85' cy='96' r='2' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='184' cy='86' r='1.4' fill='%23fff' opacity='0.7'/%3E%3Ccircle cx='126' cy='186' r='1.4' fill='%23fff' opacity='0.5'/%3E%3C/svg%3E") 0 0 / 260px 200px; animation: snow 14s linear infinite; opacity: 0.8; }
+[data-season="newyear"] .hero-fx::before { content: ""; position: absolute; left: 0; right: 0; top: -200px; bottom: 0; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='200' viewBox='0 0 260 200'%3E%3Ccircle cx='165' cy='71' r='2' fill='%23ffd24a' opacity='0.9'/%3E%3Ccircle cx='247' cy='172' r='1' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='204' cy='69' r='1' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='34' cy='101' r='2.4' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='103' cy='145' r='1' fill='%23ffd24a' opacity='0.9'/%3E%3Ccircle cx='69' cy='9' r='1.4' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='77' cy='52' r='2.4' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='201' cy='24' r='1.4' fill='%23ffd24a' opacity='0.9'/%3E%3Ccircle cx='164' cy='119' r='1.4' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='6' cy='7' r='1.4' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='251' cy='48' r='1.4' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='86' cy='56' r='1.4' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='246' cy='182' r='1.4' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='82' cy='11' r='2' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='48' cy='43' r='2' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='90' cy='83' r='1' fill='%23ffd24a' opacity='0.9'/%3E%3Ccircle cx='179' cy='187' r='2' fill='%23ffd24a' opacity='0.5'/%3E%3Ccircle cx='85' cy='96' r='2' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='184' cy='86' r='1.4' fill='%23ffd24a' opacity='0.7'/%3E%3Ccircle cx='126' cy='186' r='1.4' fill='%23ffd24a' opacity='0.5'/%3E%3C/svg%3E") 0 0 / 260px 200px; animation: snow 14s linear infinite; opacity: 0.8; }
 @keyframes snow { to { transform: translateY(200px); } }
 [data-season="halloween"] .hero-fx::before, [data-season="halloween"] .hero-fx::after { content: ""; position: absolute; left: 0; width: 100%; height: 52px; top: 18%; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='60' viewBox='0 0 96 60'%3E%3Cpath d='M22 48L94 42' stroke='%23b9803f' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M25 44C15 39 8 40 1 43l5 3-5 2 5 2-4 4c9 2 17 0 24-4z' fill='%23e0a552'/%3E%3Cpath d='M23 43.500l1.500 8' stroke='%238a5a26' stroke-width='2.400'/%3E%3Cpath d='M47 25C36 24 27 29 20 38c6-1 8 0 8 4 8-5 16-5 24-8z' fill='%235b2f95'/%3E%3Cpath d='M46 24c8-2 14 1 15 8l1 8c3 2 6 4 7 8-9 1-18 1-28 0-2-9-1-19 5-24z' fill='%238450cf'/%3E%3Cpath d='M55 30l14 9' stroke='%236d3db3' stroke-width='5' stroke-linecap='round'/%3E%3Ccircle cx='71' cy='41' r='2.800' fill='%23a9d86e'/%3E%3Cpath d='M58 46l8 7 6-1' stroke='%232b2140' stroke-width='3.400' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M52 14C44 14 39 19 35 28c6-1 11-1 16-4z' fill='%23ff8f3a'/%3E%3Ccircle cx='56' cy='19' r='6.500' fill='%23a9d86e'/%3E%3Cpath d='M61 17l6 3-5 2z' fill='%23a9d86e'/%3E%3Ccircle cx='58.500' cy='17.500' r='1.100' fill='%231a1226'/%3E%3Cpath d='M57 22.500c1.500 1 3 .8 4-.3' stroke='%231a1226' stroke-width='1' fill='none' stroke-linecap='round'/%3E%3Cpath d='M49 13C48 7 45 3 38 1c9-1 18 3 21 11z' fill='%233a2a5c'/%3E%3Cpath d='M43 16c7 0 15-2 23-6' stroke='%233a2a5c' stroke-width='3.600' stroke-linecap='round'/%3E%3Cpath d='M49.500 12.500c3 0 6-.700 9-1.700' stroke='%23ff8f3a' stroke-width='2.400'/%3E%3C/svg%3E") 0 0 / 74px 46px no-repeat; animation: fly 17s linear infinite; }
 [data-season="halloween"] .hero-fx::after { top: 4%; background-size: 45px 28px; opacity: 0.8; animation: fly 26s linear -15s infinite; }
@@ -627,7 +656,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 <div id="app" class="app-container" style="opacity:0">
   <div id="mainArea" class="main-area">
 
-    <div id="page-0" class="page active"><div class="home-wrap"><section id="hero" class="hero" data-sky="night"><div class="hero-stars"></div><div class="hero-moon"></div><div class="hero-fx"></div><div class="hero-hi"><h1 id="hello">Hello</h1><p id="helloTime" class="hero-time"><span id="heroClock"></span><span id="heroTemp"></span></p><p id="helloDate"></p></div><div id="lastRun" class="last-run"></div></section><div class="card card-home">
+    <div id="page-0" class="page active"><div class="home-wrap"><section id="hero" class="hero" data-sky="night"><div class="hero-stars"></div><div class="hero-moon"></div><div class="hero-fx"></div><div class="hero-hi"><h1 id="hello">Hello</h1><p id="helloTime" class="hero-time"><span id="heroClock"></span><span id="heroTemp"></span></p><p id="helloDate"></p><p id="nyCount" class="ny-count hidden"></p></div><div id="lastRun" class="last-run"></div></section><div class="card card-home">
       <div class="row">
         <div class="search-wrap"><i data-ic="search"></i><input id="homeSearch" type="text" placeholder="Search saved scripts" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><button class="s-x" type="button" title="Clear search"><i data-ic="x"></i></button></div>
         <button id="addScriptBtn" class="icon-btn purple" title="New script"><i data-ic="plus"></i></button>
@@ -692,7 +721,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
         <div id="sideSegment" class="seg-control" style="width:118px"><button class="seg-btn active" data-side="0">Right</button><button class="seg-btn" data-side="1">Left</button></div></div>
       <div class="set-row"><div><div class="set-title">Compact menu</div><div class="set-sub">Show only icons in the menu</div></div><label class="switch"><input id="sw-compact" type="checkbox"><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Syntax highlighting</div><div class="set-sub">Color the code in the editor</div></div><label class="switch"><input id="sw-hl" type="checkbox" checked><span class="slider"></span></label></div>
-      <div class="set-row"><div><div class="set-title">Seasonal look</div><div class="set-sub">Christmas and Halloween decorations</div></div><label class="switch"><input id="sw-season" type="checkbox" checked><span class="slider"></span></label></div>
+      <div class="set-row"><div><div class="set-title">Seasonal look</div><div class="set-sub">Christmas, New Year and Halloween decorations</div></div><label class="switch"><input id="sw-season" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row" style="display:none"><div><div class="set-title">Show temperature</div><div class="set-sub">Based on your network, weather by Open-Meteo.com</div></div><label class="switch"><input id="sw-temp" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="sec-header">Behavior</div>
       <div class="set-row"><div><div class="set-title">Swipe gestures</div><div class="set-sub">Swipe to hide or open the menu</div></div><label class="switch"><input id="sw-swipe" type="checkbox" checked><span class="slider"></span></label></div>
@@ -700,6 +729,8 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
         <div id="triggerSegment" class="seg-control" style="width:128px"><button class="seg-btn active" data-trig="icon">Icon</button><button class="seg-btn" data-trig="box">Box</button></div></div>
       <div class="set-row"><div><div class="set-title">Show open button</div><div class="set-sub">Keep it on screen when the menu is hidden</div></div><label class="switch"><input id="sw-logo" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Tap to open</div><div class="set-sub">When off, tapping the button does nothing</div></div><label class="switch"><input id="sw-logoClick" type="checkbox" checked><span class="slider"></span></label></div>
+      <div class="set-row"><div><div class="set-title">FPS cap</div><div class="set-sub">Limit game frame rate</div></div>
+        <div id="fpsSegment" class="seg-control" style="width:244px"><button class="seg-btn" data-fps="30">30</button><button class="seg-btn active" data-fps="60">60</button><button class="seg-btn" data-fps="120">120</button><button class="seg-btn" data-fps="0">Unlimited</button></div></div>
       <div class="sec-header">Protection</div>
       <div class="set-row"><div><div class="set-title">Anti-AFK</div><div class="set-sub">Stops the 20-minute idle kick</div></div><label class="switch"><input id="sw-antiAfk" type="checkbox" checked><span class="slider"></span></label></div>
       <div class="set-row"><div><div class="set-title">Stay connected</div><div class="set-sub">Keep running when you switch apps</div></div><label class="switch"><input id="sw-bgKeepAlive" type="checkbox" checked><span class="slider"></span></label></div>
@@ -765,10 +796,12 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 
 <script>
 (() => {
-  const APP_VER = "2.09";
+  try { if (localStorage.length && localStorage.getItem("aetheric-tour-done") === null) localStorage.setItem("aetheric-tour-done", "1"); } catch {}
+  const APP_VER = "3.00";
   const last14 = a => a.filter(u => Date.now() - Date.parse(u.date) <= 14 * 864e5);
   const isCur = u => u.title === "Update " + APP_VER;
   let UPDATES = last14([
+    { date: "2026-12-28T18:00-05:00", title: "Update 3.00", items: ["Fixed the game freezing when obfuscated scripts and hub loaders make web requests, including ones wrapped in pcall.", "Added a quick guide that shows new users around the menu.", "The keyboard no longer moves or squishes the menu when you type in the editor.", "Fixed Continue with Discord not responding to taps on some Android phones.", "Fixed the Android keyboard resizing the game while the menu is open."] },
     { date: "2026-12-28T04:00-05:00", title: "Update 2.09", items: ["Update notes now load from the server, and the version you're on is marked.", "Continue with Discord can always be tapped again if the browser didn't open.", "The update button now opens the download page.", "Crash reports now show the build number."] },
     { date: "2026-12-27T23:00-05:00", title: "Update 2.08", items: ["Fixed the game freezing when a script makes web requests, like key panels and hub loaders.", "Web requests (request, HttpGet, HttpPost) no longer pause the game while waiting for the server.", "Fixed the freeze that happened right after running some hub scripts."] },
     { date: "2026-12-27T14:00-05:00", title: "Update 2.07", items: ["Fixed an iOS crash right after running a script.", "Fixed the game freezing on iOS when executing a script.", "Scripts that download several files now load them at the same time, so they start faster.", "Added an outdated version card with an \"idc, continue\" option.", "Fixed the false freeze report on Android after rejoining.", "The home clock now shows seconds.", "Continue with Discord now copies the sign-in link in case your browser doesn't open.", "Crash reports now include more detail so issues can be fixed faster."] },
@@ -843,7 +876,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${IC[n]}</svg>`;
   document.querySelectorAll("i[data-ic]").forEach(e => { e.style.display = "contents"; e.innerHTML = svg(e.dataset.ic); });
 
-  const defaults = { compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", season: true, temp: false, clipMode: false, antiAfk: true, bgKeepAlive: true };
+  const defaults = { compact: false, hl: true, swipe: true, logo: true, left: false, logoClick: true, trigger: "icon", fpsCap: 60, season: true, temp: false, clipMode: false, antiAfk: true, bgKeepAlive: true };
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   const same = (a, b) => a.code ? a.code === b.code : (!b.code && a.name === b.name);
@@ -917,11 +950,15 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     if (!settings.season) return "";
     if (PREVIEW_SEASON) return PREVIEW_SEASON;
     const d = new Date(), m = d.getMonth() + 1, day = d.getDate();
-    return m === 12 || (m === 1 && day === 1) ? "christmas" : m === 10 ? "halloween" : "";
+    return (m === 12 && day >= 29) || (m === 1 && day === 1) ? "newyear" : m === 12 ? "christmas" : m === 10 ? "halloween" : "";
   }
+  let seasonOut = 0;
   function applySeason() {
     const s = seasonNow(), el = document.documentElement;
-    if (s) el.dataset.season = s; else delete el.dataset.season;
+    if (s) { clearTimeout(seasonOut); seasonOut = 0; el.classList.remove("season-out"); el.dataset.season = s; return; }
+    if (!el.dataset.season || seasonOut) return;
+    el.classList.add("season-out");
+    seasonOut = setTimeout(() => { seasonOut = 0; el.classList.remove("season-out"); delete el.dataset.season; }, 480);
   }
   applySeason();
 
@@ -1129,10 +1166,11 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     afternoon: ["Good afternoon, {name}", "How's your day going, {name}?", "Had lunch yet, {name}?", "Hope today's going well, {name}", "Taking a break, {name}?"],
     evening: ["Good evening, {name}", "How was your day, {name}?", "Evening, {name}", "Time to relax, {name}", "Had dinner, {name}?", "Any plans tonight, {name}?"],
     christmas: ["Happy holidays, {name}", "Staying warm, {name}?", "Ho ho ho, {name}", "Got your hot cocoa, {name}?", "Naughty or nice, {name}?", "Let it snow, {name}"],
+    newyear: ["Happy New Year, {name}", "New year, new scripts, {name}", "Ready for the new year, {name}?", "Cheers, {name}!", "Any resolutions, {name}?", "Counting down, {name}?"],
     halloween: ["Spooky season, {name}", "Trick or treat, {name}?", "Boo, {name}!", "Picked a costume, {name}?", "Watch out for witches, {name}", "Got any candy, {name}?"],
     late: ["Up late, {name}?", "Can't sleep, {name}?", "Still going, {name}?", "Night owl, {name}?", "One more game, {name}?", "Get some sleep soon, {name}", "It's late, {name}"]
   };
-  const DAYS = { "12-24": "Merry Christmas Eve, {name}", "12-25": "Merry Christmas, {name}", "12-31": "Happy New Year's Eve, {name}", "1-1": "Happy New Year, {name}", "10-31": "Happy Halloween, {name}" };
+  const DAYS = { "12-24": "Merry Christmas Eve, {name}", "12-25": "Merry Christmas, {name}", "12-29": "Almost New Year, {name}", "12-30": "One more day, {name}", "12-31": "Happy New Year's Eve, {name}", "1-1": "Happy New Year, {name}", "10-31": "Happy Halloween, {name}" };
   let helloPart = "", helloMsg = "", helloLeft = [], helloSeen = true;
   function nextHello() {
     drawHello();
@@ -1155,9 +1193,48 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
     loadTemp();
     $("hello").textContent = n ? helloMsg.replace("{name}", () => n) : helloMsg.replace(/,? \{name\}/, "");
     $("helloDate").textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+    drawNy();
+    startFx();
   }
+  function drawNy() {
+    const el = $("nyCount"), now = new Date();
+    if (document.documentElement.dataset.season !== "newyear") { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden");
+    if (now.getMonth() === 0) { el.textContent = "Happy New Year!"; return; }
+    let s = Math.max(0, Math.floor((new Date(now.getFullYear() + 1, 0, 1) - now) / 1000));
+    const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    s %= 60;
+    el.textContent = "New Year in " + (d ? d + "d " : "") + h + "h " + m + "m " + s + "s";
+  }
+  let fxCv = null, fxBits = [], fxNext = 0;
+  const fxCols = ["#ffd24a", "#ffffff", "#c9a8ff", "#7c5cff", "#ff7ab8"];
+  function fxLoop(t) {
+    const on = document.documentElement.dataset.season === "newyear";
+    if (!on) { if (fxCv) { fxCv.remove(); fxCv = null; fxBits = []; } return; }
+    requestAnimationFrame(fxLoop);
+    if (state.hidden || state.exited || state.page !== 0) return;
+    const hero = $("hero"), fx = hero.querySelector(".hero-fx");
+    if (!fxCv) { fxCv = document.createElement("canvas"); fxCv.style.cssText = "position:absolute;inset:0;width:100%;height:100%"; fx.appendChild(fxCv); }
+    const w = hero.clientWidth, h = hero.clientHeight;
+    if (fxCv.width !== w || fxCv.height !== h) { fxCv.width = w; fxCv.height = h; }
+    if (t > fxNext) {
+      fxNext = t + 900 + Math.random() * 1200;
+      const x = w * (0.1 + Math.random() * 0.8), y = h * (0.15 + Math.random() * 0.45), c = fxCols[Math.floor(Math.random() * fxCols.length)];
+      for (let i = 0; i < 28; i++) { const a = i / 28 * 6.283, v = 0.8 + Math.random() * 1.1; fxBits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, l: 1, c }); }
+    }
+    const g = fxCv.getContext("2d");
+    g.clearRect(0, 0, w, h);
+    fxBits = fxBits.filter(b => b.l > 0);
+    for (const b of fxBits) {
+      b.x += b.vx; b.y += b.vy; b.vy += 0.025; b.vx *= 0.985; b.l -= 0.014;
+      g.globalAlpha = Math.max(b.l, 0); g.fillStyle = b.c; g.fillRect(b.x, b.y, 2, 2);
+    }
+    g.globalAlpha = 1;
+  }
+  let fxOn = false;
+  function startFx() { if (!fxOn && document.documentElement.dataset.season === "newyear") { fxOn = true; requestAnimationFrame(fxLoop); } }
   let helloMin = -1;
-  setInterval(() => { const t = new Date(), m = t.getMinutes(); if (m !== helloMin) { helloMin = m; drawHello(); } else $("heroClock").textContent = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }, 1000);
+  setInterval(() => { const t = new Date(), m = t.getMinutes(); if (m !== helloMin) { helloMin = m; drawHello(); } else $("heroClock").textContent = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); drawNy(); }, 1000);
   function drawUpdates() {
     $("upList").innerHTML = UPDATES.map((u, i) => `<button class="up" type="button" data-up="${i}"><div><div class="up-top"><div class="up-title">${esc(u.title)}${isCur(u) ? "<span class='up-cur'>You're on this</span>" : ""}${i === 0 && load("aetheric-seen-update", "") !== u.title ? "<i title='New'></i>" : ""}</div><div class="up-date">${esc(runDay(new Date(u.date)))}</div></div><div class="up-text">${esc(u.items.join(" "))}</div></div>${svg("right")}</button>`).join("");
     $("updates").classList.toggle("hidden", !UPDATES.length);
@@ -2053,6 +2130,16 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
       layout();
     };
   });
+  const fpsVal = settings.fpsCap === undefined ? 60 : +settings.fpsCap;
+  postNative({ type: "fpsCap", value: fpsVal });
+  document.querySelectorAll("#fpsSegment .seg-btn").forEach(b => {
+    b.classList.toggle("active", +b.dataset.fps === fpsVal);
+    b.onclick = () => {
+      settings.fpsCap = +b.dataset.fps; saveSettings();
+      document.querySelectorAll("#fpsSegment .seg-btn").forEach(x => x.classList.toggle("active", x === b));
+      postNative({ type: "fpsCap", value: settings.fpsCap });
+    };
+  });
 
   const fl = $("floatingLogo");
   const pos = load("aetheric-logo-pos", { x: 16, y: 120 });
@@ -2118,7 +2205,7 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
   addIc($("sheetCancel"), "x"); addIc($("sheetSave"), "check"); addIc($("sheetOpen"), "term"); addIc($("viewerClose"), "x"); addIc($("viewerSave"), "bookmark"); addIc($("viewerRun"), "play");
   addIc($("filterReset"), "refresh"); addIc($("filterApply"), "check");
   document.querySelectorAll(".filter-clear").forEach(b => addIc(b, "x"));
-  const SI = { sideSegment: "sidebar", "sw-compact": "shrink", "sw-hl": "palette", "sw-season": "gift", "sw-temp": "therm", "sw-swipe": "swipe", triggerSegment: "shapes", "sw-logo": "eye", "sw-logoClick": "tap", "sw-antiAfk": "clock", "sw-bgKeepAlive": "wifi", classicBtn: "window" };
+  const SI = { sideSegment: "sidebar", "sw-compact": "shrink", "sw-hl": "palette", "sw-season": "gift", "sw-temp": "therm", "sw-swipe": "swipe", triggerSegment: "shapes", "sw-logo": "eye", "sw-logoClick": "tap", fpsSegment: "sliders", "sw-antiAfk": "clock", "sw-bgKeepAlive": "wifi", classicBtn: "window" };
   for (const [id, ic] of Object.entries(SI)) {
     const l = $(id)?.closest(".set-row")?.firstElementChild; if (!l) continue;
     const w = document.createElement("div"); while (l.firstChild) w.appendChild(l.firstChild);
@@ -2196,15 +2283,86 @@ button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden) cloud.pull(); });
   setInterval(() => cloud.pull(), 60000);
+  const tourSteps = [
+    { t: "Welcome to Aetheric", d: "Here's a quick look around. It takes about 20 seconds.", pg: 0 },
+    { s: '.nav-btn[data-page="0"]', t: "Home", d: "Your saved scripts, your last run and the update notes live here.", pg: 0 },
+    { s: '.nav-btn[data-page="1"]', t: "Hub", d: "Search for scripts and games, then run them in one tap.", pg: 1 },
+    { s: '.nav-btn[data-page="2"]', t: "Executor", d: "Paste or type your own script here.", pg: 2 },
+    { s: "#execRunBtn", t: "Execute", d: "Hit this to run it. Join a game first.", pg: 2 },
+    { s: '.nav-btn[data-page="3"]', t: "Logs", d: "Errors and output show up here. Check it if a script doesn't work.", pg: 3 },
+    { s: '.nav-btn[data-page="4"]', t: "Settings", d: "Change how the menu looks and how it opens.", pg: 4 },
+    { s: "#backBtn", t: "Back", d: "Hides the menu so you can play. Tap the logo to bring it back.", pg: 0 },
+    { t: "You're all set", d: "Have fun.", pg: 0 }
+  ];
+  let tourI = 0, tour = null;
+  const tourRect = el => {
+    const r = el.getBoundingClientRect(), u = +getComputedStyle(document.documentElement).getPropertyValue("--ui") || 1;
+    const k = u !== 1 && el.offsetWidth && Math.abs(r.width - el.offsetWidth) < Math.abs(r.width - el.offsetWidth * u) ? u : 1;
+    return { x: r.left * k, y: r.top * k, w: r.width * k, h: r.height * k };
+  };
+  const tourDraw = () => {
+    if (!tour) return;
+    const n = tourSteps.length, s = tourSteps[tourI], last = tourI === n - 1, el = s.s && document.querySelector(s.s);
+    tour.o.classList.toggle("nohole", !el);
+    tour.t.textContent = s.t; tour.d.textContent = s.d;
+    tour.c.textContent = tourI + 1 + " / " + n;
+    tour.bar.style.width = (tourI + 1) / n * 100 + "%";
+    tour.n.textContent = last ? "Done" : tourI === 0 ? "Start" : "Next";
+    tour.skip.style.display = last ? "none" : "";
+    tour.back.style.display = tourI === 0 ? "none" : "";
+    const W = innerWidth, H = innerHeight, cw = tour.card.offsetWidth, ch = tour.card.offsetHeight;
+    let x = (W - cw) / 2, y = (H - ch) / 2, a = W / 2, b = H / 2, w = 0, h = 0, rr = 0;
+    if (el) {
+      const r = tourRect(el), p = 6, gap = 16;
+      a = r.x - p; b = r.y - p; w = r.w + p * 2; h = r.h + p * 2; rr = Math.min(14, w / 2, h / 2);
+      tour.hole.style.cssText = `left:${a}px;top:${b}px;width:${w}px;height:${h}px`;
+      x = Math.min(Math.max(r.x + r.w / 2 - cw / 2, 12), W - cw - 12);
+      const below = b + h + gap + ch <= H - 8;
+      y = below ? b + h + gap : Math.max(b - gap - ch, 8);
+      tour.arrow.className = "t-arrow " + (below ? "up" : "down");
+      tour.arrow.style.left = Math.min(Math.max(r.x + r.w / 2 - x - 6, 18), cw - 30) + "px";
+    }
+    tour.dim.style.clipPath = `path(evenodd, "M0 0H${W}V${H}H0Z M${a + rr} ${b}H${a + w - rr}A${rr} ${rr} 0 0 1 ${a + w} ${b + rr}V${b + h - rr}A${rr} ${rr} 0 0 1 ${a + w - rr} ${b + h}H${a + rr}A${rr} ${rr} 0 0 1 ${a} ${b + h - rr}V${b + rr}A${rr} ${rr} 0 0 1 ${a + rr} ${b}Z")`;
+    tour.card.style.left = x + "px"; tour.card.style.top = y + "px";
+    tour.card.style.opacity = 1;
+  };
+  const tourGo = i => {
+    tourI = i;
+    const pg = tourSteps[i].pg, sw = state.page !== pg;
+    if (sw) selectPage(pg);
+    setTimeout(tourDraw, sw ? 280 : 0);
+  };
+  const tourEnd = () => {
+    localStorage.setItem("aetheric-tour-done", "1");
+    tour.o.remove(); tour = null;
+    selectPage(0);
+  };
+  const startTour = () => {
+    if (tour || localStorage.getItem("aetheric-tour-done") || state.hidden || state.exited) return;
+    const o = document.createElement("div"); o.id = "tour";
+    o.innerHTML = '<div class="t-dim"></div><div class="t-hole"></div><div class="t-card" style="opacity:0;transition:none"><div class="t-head"><div class="t-title"></div><div class="t-count"></div></div><div class="t-desc"></div><div class="t-bar"><i></i></div><div class="t-foot"><button class="t-skip" type="button">Skip</button><div class="t-nav"><button class="t-back" type="button">Back</button><button class="t-next" type="button">Next</button></div></div><div class="t-arrow"></div></div>';
+    document.body.appendChild(o);
+    const q = c => o.querySelector(c);
+    tour = { o, dim: q(".t-dim"), hole: q(".t-hole"), card: q(".t-card"), t: q(".t-title"), c: q(".t-count"), d: q(".t-desc"), bar: q(".t-bar i"), arrow: q(".t-arrow"), skip: q(".t-skip"), back: q(".t-back"), n: q(".t-next") };
+    tour.skip.onclick = tourEnd;
+    tour.back.onclick = () => tourGo(tourI - 1);
+    tour.n.onclick = () => { if (tourI >= tourSteps.length - 1) tourEnd(); else tourGo(tourI + 1); };
+    tourGo(0);
+    setTimeout(() => { if (tour) tour.card.style.transition = ""; }, 120);
+  };
+  addEventListener("resize", tourDraw);
   const revealApp = () => {
     cloud.pull();
     $("loader").classList.add("hidden");
     $("app").style.opacity = "1";
     syncVisibility();
+    setTimeout(startTour, 800);
   };
   const showLoginCard = () => {
     $("loaderLoading").classList.add("hidden");
     $("loaderLogin").classList.remove("hidden");
+    const r = $("floatingLogo").getBoundingClientRect();
+    postNative({ type: "logoRect", x: r.left, y: r.top, w: r.width, h: r.height, hidden: false, showLogo: false });
   };
 
   const setAccount = u => {

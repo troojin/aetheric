@@ -4,6 +4,8 @@
 #import <WebKit/WebKit.h>
 #import "fs/VirtualFS.h"
 
+void AethericSetFpsCap(int32_t fps);
+
 static NSString *const kShim =
 @"(function(){var H=window.webkit.messageHandlers.aetheric,q={},n=1,of=window.fetch;"
 "window.__AETHERIC_IOS__=true;window.__AETHERIC_DEVICE_ID__='__DEV__';"
@@ -205,6 +207,8 @@ static NSString *jq(NSString *s) {
         NSMutableDictionary *d = [([ud dictionaryForKey:@"aetheric-menu-settings"] ?: @{}) mutableCopy];
         d[m[@"key"]] = @([m[@"value"] boolValue]);
         [ud setObject:d forKey:@"aetheric-menu-settings"];
+    } else if ([t isEqualToString:@"fpsCap"]) {
+        AethericSetFpsCap([m[@"value"] intValue]);
     } else if ([t isEqualToString:@"logoRect"]) {
         self.win.logo = CGRectMake([m[@"x"] doubleValue], [m[@"y"] doubleValue], [m[@"w"] doubleValue], [m[@"h"] doubleValue]);
         BOOL hid = [m[@"hidden"] boolValue];
