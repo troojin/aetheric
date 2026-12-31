@@ -21,6 +21,7 @@ void setRobloxAccount(const std::string &username, const std::string &displayNam
 void setDiscordAccount(const std::string &username, const std::string &displayName, const std::string &userId, const std::string &avatarUrl);
 void recordExternalCrash(const std::string &report);
 std::string consumePendingCrashReport();
+std::string consumeLastFreeze();
 bool sendCrashReportToWebhook(const std::string &reportText, std::string *errorOut = nullptr);
 void autoSendCrashReport(const std::string &report);
 void flushUnsentReports();

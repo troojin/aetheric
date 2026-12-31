@@ -106,7 +106,7 @@ def inject_ipa(ipa_path, dylib_path, substrate_framework, output_path):
                 binary.add_library(load_name)
         fat.write(exe_path)
 
-        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zout:
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
             for root_dir, dirs, files in os.walk(tmp):
                 for file in files:
                     full_path = os.path.join(root_dir, file)

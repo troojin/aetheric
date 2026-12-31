@@ -546,6 +546,8 @@ void writeFreezeReport(const char *kind, uint64_t hangMs, uint64_t limitMs) {
     writeStr(fd, gCheckSrc);
     writeStr(fd, "\nBreadcrumb: ");
     writeStr(fd, gBreadcrumb);
+    writeStr(fd, "\nStageAgeMs: ");
+    writeDec(fd, gStageStartMs && nowMs() >= gStageStartMs ? nowMs() - gStageStartMs : 0);
     writeStr(fd, "\nLastExec: ");
     writeStr(fd, gLastExec);
     writeStr(fd, "\nAethericBase: ");
@@ -577,6 +579,8 @@ void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs, uint64
     }
 }
 
+bool gFreezeSent = false;
+
 void *watchdogThreadMain(void *arg) {
     (void)arg;
     __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
@@ -588,6 +592,33 @@ void *watchdogThreadMain(void *arg) {
             continue;
         }
         checkFreezeState(4500ULL, 9000ULL, 10000ULL);
+        if (!gFreezeWritten) gFreezeSent = false;
+        if (gFreezeWritten && !gFreezeSent) {
+            gFreezeSent = true;
+            std::string rep;
+            if (FILE *f = fopen(gCrashPath, "rb")) {
+                char b[4096];
+                size_t n;
+                while ((n = fread(b, 1, sizeof(b), f)) > 0) rep.append(b, n);
+                fclose(f);
+            }
+            if (!rep.empty()) {
+                unlink(gCrashPath);
+                {
+                    std::string fp = gCrashPath;
+                    size_t sl = fp.find_last_of('/');
+                    if (sl != std::string::npos) {
+                        fp = fp.substr(0, sl + 1) + "freeze_last.txt";
+                        if (FILE *wf = fopen(fp.c_str(), "wb")) {
+                            fwrite(rep.data(), 1, rep.size(), wf);
+                            fclose(wf);
+                        }
+                    }
+                }
+                std::string err;
+                AethericCrashReporter::sendCrashReportToWebhook(rep, &err);
+            }
+        }
     }
     return nullptr;
 }
@@ -1090,6 +1121,23 @@ void AethericCrashReporter::recordExternalCrash(const std::string &report) {
         close(fd);
     }
     if (gStatePath[0]) unlink(gStatePath);
+}
+
+std::string AethericCrashReporter::consumeLastFreeze() {
+    std::string out;
+    if (!gCrashPath[0]) return out;
+    std::string fp = gCrashPath;
+    size_t sl = fp.find_last_of('/');
+    if (sl == std::string::npos) return out;
+    fp = fp.substr(0, sl + 1) + "freeze_last.txt";
+    if (FILE *f = fopen(fp.c_str(), "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = fread(b, 1, sizeof(b), f)) > 0) out.append(b, n);
+        fclose(f);
+        unlink(fp.c_str());
+    }
+    return out;
 }
 
 std::string AethericCrashReporter::consumePendingCrashReport() {

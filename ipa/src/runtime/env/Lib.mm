@@ -948,7 +948,7 @@ struct HttpJob {
     NSString *url;
     NSString *method;
     NSDictionary<NSString *, NSString *> *headers;
-    NSString *body;
+    NSData *bodyData;
     int kind;
 };
 
@@ -956,6 +956,7 @@ struct PendingHttp {
     bool done;
     HttpJob job;
     AethericHTTPResponse *resp;
+    CFAbsoluteTime t0;
 };
 
 static os_unfair_lock gHttpLock = OS_UNFAIR_LOCK_INIT;
@@ -963,20 +964,73 @@ static std::unordered_map<int, PendingHttp> gHttpPending;
 static int gHttpNextId = 1;
 static int gHttpWaitRef = 0;
 
-static bool parseRequestJob(lua_State *L, HttpJob &j) {
+static void getTableFieldAny(lua_State *L, int tblIdx, const char *k1, const char *k2) {
+    gEnvLua.getfield(L, tblIdx, k1);
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNIL && k2) {
+        gEnvLua.settop(L, -2);
+        gEnvLua.getfield(L, tblIdx, k2);
+    }
+}
+
+static void mergeHeadersTable(lua_State *L, int tblIdx, NSMutableDictionary<NSString *, NSString *> *headers) {
+    if (gEnvLua.type(L, tblIdx) != AETHERIC_LUA_TTABLE) {
+        return;
+    }
+    gEnvLua.pushnil(L);
+    while (gEnvLua.next(L, tblIdx) != 0) {
+        if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            size_t kLen = 0, vLen = 0;
+            const char *k = gEnvLua.tolstring(L, -2, &kLen);
+            const char *v = gEnvLua.tolstring(L, -1, &vLen);
+            if (k && v) {
+                NSString *hk = [[NSString alloc] initWithBytes:k length:kLen encoding:NSUTF8StringEncoding];
+                NSString *hv = [[NSString alloc] initWithBytes:v length:vLen encoding:NSUTF8StringEncoding];
+                if (hk && hv) {
+                    setHeaderCaseInsensitive(headers, hk, hv);
+                }
+            }
+        }
+        gEnvLua.settop(L, -2);
+    }
+}
+
+static NSString *resolveHttpContentType(lua_State *L, int idx) {
+    int t = gEnvLua.type(L, idx);
+    if (t == AETHERIC_LUA_TSTRING) {
+        size_t len = 0;
+        const char *s = gEnvLua.tolstring(L, idx, &len);
+        if (s && len > 0) {
+            NSString *str = [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+            if (str) return str;
+        }
+    } else if (t == AETHERIC_LUA_TUSERDATA) {
+        int saved = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, idx, "Name");
+        NSString *name = nil;
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            const char *ns = gEnvLua.tolstring(L, -1, nullptr);
+            if (ns) name = [NSString stringWithUTF8String:ns];
+        }
+        gEnvLua.settop(L, saved);
+        if ([name isEqualToString:@"ApplicationUrlEncoded"]) return @"application/x-www-form-urlencoded";
+        if ([name isEqualToString:@"TextPlain"]) return @"text/plain";
+        if ([name isEqualToString:@"TextXml"]) return @"text/xml";
+        if ([name isEqualToString:@"ApplicationXml"]) return @"application/xml";
+    }
+    return @"application/json";
+}
+
+static bool parseRequestJobAt(lua_State *L, int tblIdx, HttpJob &j) {
     j.kind = 0;
-    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) {
+    if (gEnvLua.type(L, tblIdx) != AETHERIC_LUA_TTABLE) {
         envRaiseError(L, "request expects an options table");
         return false;
     }
-    gEnvLua.getfield(L, 1, "Url");
-    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TSTRING) {
-        gEnvLua.settop(L, -2);
-        gEnvLua.getfield(L, 1, "url");
-    }
+    getTableFieldAny(L, tblIdx, "Url", "url");
     size_t urlLen = 0;
-    const char *urlC = gEnvLua.tolstring(L, -1, &urlLen);
+    const char *urlC = (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, -1, &urlLen) : nullptr;
     if (!urlC) {
+        gEnvLua.settop(L, -2);
         envRaiseError(L, "request missing Url");
         return false;
     }
@@ -988,48 +1042,60 @@ static bool parseRequestJob(lua_State *L, HttpJob &j) {
     }
 
     NSString *method = @"GET";
-    gEnvLua.getfield(L, 1, "Method");
+    getTableFieldAny(L, tblIdx, "Method", "method");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-        const char *mC = gEnvLua.tolstring(L, -1, nullptr);
-        if (mC) {
-            NSString *parsed = [NSString stringWithUTF8String:mC];
-            if (parsed) {
-                method = parsed;
+        size_t mLen = 0;
+        const char *mC = gEnvLua.tolstring(L, -1, &mLen);
+        if (mC && mLen > 0) {
+            NSString *parsed = [[NSString alloc] initWithBytes:mC length:mLen encoding:NSUTF8StringEncoding];
+            if (parsed.length > 0) {
+                method = parsed.uppercaseString;
             }
         }
     }
     gEnvLua.settop(L, -2);
 
     NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, urlStr);
-    gEnvLua.getfield(L, 1, "Headers");
+    getTableFieldAny(L, tblIdx, "Headers", "headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
-        int hIdx = gEnvLua.gettop(L);
+        mergeHeadersTable(L, gEnvLua.gettop(L), headers);
+    }
+    gEnvLua.settop(L, -2);
+
+    getTableFieldAny(L, tblIdx, "Cookies", "cookies");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int cIdx = gEnvLua.gettop(L);
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
         gEnvLua.pushnil(L);
-        while (gEnvLua.next(L, hIdx) != 0) {
+        while (gEnvLua.next(L, cIdx) != 0) {
             if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-                size_t kLen = 0, vLen = 0;
-                const char *k = gEnvLua.tolstring(L, -2, &kLen);
-                const char *v = gEnvLua.tolstring(L, -1, &vLen);
-                if (k && v) {
-                    NSString *hk = [[NSString alloc] initWithBytes:k length:kLen encoding:NSUTF8StringEncoding];
-                    NSString *hv = [[NSString alloc] initWithBytes:v length:vLen encoding:NSUTF8StringEncoding];
-                    if (hk && hv) {
-                        setHeaderCaseInsensitive(headers, hk, hv);
-                    }
-                }
+                const char *k = gEnvLua.tolstring(L, -2, nullptr);
+                const char *v = gEnvLua.tolstring(L, -1, nullptr);
+                if (k && v) [parts addObject:[NSString stringWithFormat:@"%s=%s", k, v]];
             }
             gEnvLua.settop(L, -2);
+        }
+        if (parts.count) {
+            NSString *old = nil;
+            for (NSString *hk in headers) {
+                if ([hk caseInsensitiveCompare:@"Cookie"] == NSOrderedSame) {
+                    old = headers[hk];
+                    break;
+                }
+            }
+            NSString *joined = [parts componentsJoinedByString:@"; "];
+            setHeaderCaseInsensitive(headers, @"Cookie", old.length ? [NSString stringWithFormat:@"%@; %@", old, joined] : joined);
         }
     }
     gEnvLua.settop(L, -2);
 
-    NSString *body = nil;
-    gEnvLua.getfield(L, 1, "Body");
+    NSData *bodyData = nil;
+    getTableFieldAny(L, tblIdx, "Body", "body");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
         size_t bLen = 0;
         const char *bC = gEnvLua.tolstring(L, -1, &bLen);
         if (bC) {
-            body = [[NSString alloc] initWithBytes:bC length:bLen encoding:NSUTF8StringEncoding];
+            bodyData = [NSData dataWithBytes:bC length:bLen];
         }
     }
     gEnvLua.settop(L, -2);
@@ -1037,8 +1103,12 @@ static bool parseRequestJob(lua_State *L, HttpJob &j) {
     j.url = urlStr;
     j.method = method;
     j.headers = headers;
-    j.body = body;
+    j.bodyData = bodyData;
     return true;
+}
+
+static bool parseRequestJob(lua_State *L, HttpJob &j) {
+    return parseRequestJobAt(L, 1, j);
 }
 
 static bool parseGetJob(lua_State *L, HttpJob &j) {
@@ -1054,7 +1124,7 @@ static bool parseGetJob(lua_State *L, HttpJob &j) {
     j.url = url;
     j.method = @"GET";
     j.headers = buildSessionHttpHeaders(L, url);
-    j.body = nil;
+    j.bodyData = nil;
     return true;
 }
 
@@ -1067,29 +1137,22 @@ static bool parsePostJob(lua_State *L, HttpJob &j) {
         return false;
     }
     NSString *url = [[NSString alloc] initWithBytes:urlC length:ulen encoding:NSUTF8StringEncoding];
-    NSString *bodyStr = @"";
+    NSData *bodyData = [NSData data];
     if (gEnvLua.type(L, urlIdx + 1) == AETHERIC_LUA_TSTRING) {
         size_t blen = 0;
         const char *bc = gEnvLua.tolstring(L, urlIdx + 1, &blen);
         if (bc) {
-            bodyStr = [[NSString alloc] initWithBytes:bc length:blen encoding:NSUTF8StringEncoding] ?: @"";
+            bodyData = [NSData dataWithBytes:bc length:blen];
         }
     }
-    NSString *ctype = @"application/json";
-    if (gEnvLua.type(L, urlIdx + 2) == AETHERIC_LUA_TSTRING) {
-        size_t clen = 0;
-        const char *cc = gEnvLua.tolstring(L, urlIdx + 2, &clen);
-        if (cc && clen > 0) {
-            ctype = [[NSString alloc] initWithBytes:cc length:clen encoding:NSUTF8StringEncoding] ?: ctype;
-        }
-    }
+    NSString *ctype = resolveHttpContentType(L, urlIdx + 2);
     NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
-    headers[@"Content-Type"] = ctype;
+    setHeaderCaseInsensitive(headers, @"Content-Type", ctype);
     j.kind = 2;
     j.url = url;
     j.method = @"POST";
     j.headers = headers;
-    j.body = bodyStr;
+    j.bodyData = bodyData;
     return true;
 }
 
@@ -1142,6 +1205,7 @@ static int l_http_poll(lua_State *L) {
     int state = 0;
     HttpJob j{};
     AethericHTTPResponse *resp = nil;
+    CFAbsoluteTime t0 = 0;
     os_unfair_lock_lock(&gHttpLock);
     auto it = gHttpPending.find(id);
     if (it == gHttpPending.end()) {
@@ -1152,6 +1216,7 @@ static int l_http_poll(lua_State *L) {
         state = 2;
         j = it->second.job;
         resp = it->second.resp;
+        t0 = it->second.t0;
         gHttpPending.erase(it);
     }
     os_unfair_lock_unlock(&gHttpLock);
@@ -1164,6 +1229,12 @@ static int l_http_poll(lua_State *L) {
         gEnvLua.pushinteger(L, 2);
         gEnvLua.pushstring(L, "HTTP request lost");
         return 2;
+    }
+    if (j.kind == 0 || !resp.success) {
+        NSString *dh = [NSURL URLWithString:j.url].host ?: @"?";
+        NSUInteger rlen = resp.rawBody.length ? resp.rawBody.length : resp.body.length;
+        int ms = static_cast<int>((CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+        [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http< %@ %@ ok=%d code=%d len=%zu ms=%d", j.method, dh, (int)resp.success, (int)resp.statusCode, (size_t)rlen, ms]];
     }
     if (j.kind == 0) {
         gEnvLua.pushinteger(L, 1);
@@ -1210,6 +1281,15 @@ static void prepareHttpWait(lua_State *L) {
         }
     }
     gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
+    if (gGenvRef != 0 && gEnvLua.getref) {
+        gEnvLua.getref(L, gGenvRef);
+        auto *gv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+        auto *pv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -2));
+        if (gv && gv->tt == AETHERIC_LUA_TTABLE && pv && pv->tt == AETHERIC_LUA_TFUNCTION && gEnvLua.offsets) {
+            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(pv->value) + gEnvLua.offsets->closureEnv) = reinterpret_cast<void *>(gv->value);
+        }
+        gEnvLua.settop(L, -2);
+    }
     if (envSafePCall(L, 1, 1, 0) != 0) {
         gEnvLua.settop(L, savedTop);
         return;
@@ -1231,10 +1311,10 @@ static int startHttpJob(HttpJob j) {
         }
     }
     id = gHttpNextId++;
-    gHttpPending[id] = PendingHttp{false, j, nil};
+    gHttpPending[id] = PendingHttp{false, j, nil, CFAbsoluteTimeGetCurrent()};
     os_unfair_lock_unlock(&gHttpLock);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        AethericHTTPResponse *r = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers body:j.body];
+        AethericHTTPResponse *r = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers bodyData:j.bodyData];
         os_unfair_lock_lock(&gHttpLock);
         auto it = gHttpPending.find(id);
         if (it != gHttpPending.end()) {
@@ -1252,7 +1332,7 @@ static int httpCont(lua_State *L, int status) {
 }
 
 static int runHttpJob(lua_State *L, HttpJob &j) {
-    if (envCanYield(L)) {
+    if (!gHttpForceSync && envCanYield(L)) {
         if (gHttpWaitRef == 0) {
             prepareHttpWait(L);
         }
@@ -1271,7 +1351,11 @@ static int runHttpJob(lua_State *L, HttpJob &j) {
             return gEnvLua.gettop(L);
         }
     }
-    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers body:j.body];
+    NSString *dh = [NSURL URLWithString:j.url].host ?: @"?";
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http> %@ %@", j.method, dh]];
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers bodyData:j.bodyData];
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http< %@ ok=%d code=%d ms=%d", dh, (int)resp.success, (int)resp.statusCode, (int)((CFAbsoluteTimeGetCurrent() - t0) * 1000)]];
     if (j.kind == 0) {
         pushRequestResult(L, resp);
         return 1;
@@ -1310,7 +1394,7 @@ static int l_httppost(lua_State *L) {
 
 struct WsQueuedEvent {
     uint64_t wsId;
-    bool isClose;
+    int kind;
     std::string payload;
 };
 
@@ -1319,13 +1403,14 @@ struct WsInstanceState {
     void *clientRef = nullptr;
     int msgSignalRef = 0;
     int closeSignalRef = 0;
+    int errorSignalRef = 0;
 };
 
 static std::vector<WsQueuedEvent> gWsEvents;
 static std::unordered_map<uint64_t, WsInstanceState> gWsInstances;
 static uint64_t gNextWsId = 1;
 
-static int l_ws_signal_connect(lua_State *L) {
+static int wsSignalConnectImpl(lua_State *L, bool once) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE || gEnvLua.type(L, 2) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "Connect expects (signal, callback)");
     }
@@ -1333,10 +1418,12 @@ static int l_ws_signal_connect(lua_State *L) {
     int listIdx = gEnvLua.gettop(L);
     int slot = static_cast<int>(gEnvLua.objlen(L, listIdx)) + 1;
 
-    gEnvLua.createtable(L, 0, 3);
+    gEnvLua.createtable(L, 0, 4);
     int connIdx = gEnvLua.gettop(L);
     gEnvLua.pushboolean(L, 1);
     gEnvLua.setfield(L, connIdx, "Connected");
+    gEnvLua.pushboolean(L, once ? 1 : 0);
+    gEnvLua.setfield(L, connIdx, "_once");
     gEnvLua.pushvalue(L, 2);
     gEnvLua.setfield(L, connIdx, "_fn");
 
@@ -1355,13 +1442,23 @@ static int l_ws_signal_connect(lua_State *L) {
     return 1;
 }
 
+static int l_ws_signal_connect(lua_State *L) {
+    return wsSignalConnectImpl(L, false);
+}
+
+static int l_ws_signal_once(lua_State *L) {
+    return wsSignalConnectImpl(L, true);
+}
+
 static void createLuaSignalObject(lua_State *L) {
-    gEnvLua.createtable(L, 0, 4);
+    gEnvLua.createtable(L, 0, 5);
     int sigIdx = gEnvLua.gettop(L);
     gEnvLua.createtable(L, 4, 0);
     gEnvLua.setfield(L, sigIdx, "_listeners");
     envRegisterFunction(L, sigIdx, "Connect", l_ws_signal_connect);
     envRegisterFunction(L, sigIdx, "connect", l_ws_signal_connect);
+    envRegisterFunction(L, sigIdx, "Once", l_ws_signal_once);
+    envRegisterFunction(L, sigIdx, "once", l_ws_signal_once);
 }
 
 static int l_ws_send(lua_State *L) {
@@ -1440,12 +1537,14 @@ static int l_websocket_connect(lua_State *L) {
     }
 
     uint64_t wsId = gNextWsId++;
-    gEnvLua.createtable(L, 0, 6);
+    gEnvLua.createtable(L, 0, 8);
     int wsTbl = gEnvLua.gettop(L);
     gEnvLua.pushnumber(L, static_cast<double>(wsId));
     gEnvLua.setfield(L, wsTbl, "__ovr_ws_id");
     envRegisterFunction(L, wsTbl, "Send", l_ws_send);
+    envRegisterFunction(L, wsTbl, "send", l_ws_send);
     envRegisterFunction(L, wsTbl, "Close", l_ws_close);
+    envRegisterFunction(L, wsTbl, "close", l_ws_close);
 
     createLuaSignalObject(L);
     gEnvLua.pushvalue(L, -1);
@@ -1459,11 +1558,18 @@ static int l_websocket_connect(lua_State *L) {
     gEnvLua.settop(L, -2);
     gEnvLua.setfield(L, wsTbl, "OnClose");
 
+    createLuaSignalObject(L);
+    gEnvLua.pushvalue(L, -1);
+    int errRef = gEnvLua.ref(L, -1);
+    gEnvLua.settop(L, -2);
+    gEnvLua.setfield(L, wsTbl, "OnError");
+
     WsInstanceState st;
     st.wsId = wsId;
     st.clientRef = const_cast<void *>(CFBridgingRetain(client));
     st.msgSignalRef = msgRef;
     st.closeSignalRef = closeRef;
+    st.errorSignalRef = errRef;
 
     os_unfair_lock_lock(&gWsLock);
     gWsInstances[wsId] = st;
@@ -1472,15 +1578,22 @@ static int l_websocket_connect(lua_State *L) {
     client.onMessage = ^(NSString *message) {
         const char *u8 = message.UTF8String ?: "";
         os_unfair_lock_lock(&gWsLock);
-        gWsEvents.push_back({wsId, false, std::string(u8)});
+        gWsEvents.push_back({wsId, 0, std::string(u8)});
         os_unfair_lock_unlock(&gWsLock);
     };
     client.onClose = ^{
         os_unfair_lock_lock(&gWsLock);
-        gWsEvents.push_back({wsId, true, std::string()});
+        gWsEvents.push_back({wsId, 1, std::string()});
+        os_unfair_lock_unlock(&gWsLock);
+    };
+    client.onError = ^(NSString *errorMsg) {
+        const char *u8 = errorMsg.UTF8String ?: "WebSocket error";
+        os_unfair_lock_lock(&gWsLock);
+        gWsEvents.push_back({wsId, 2, std::string(u8)});
         os_unfair_lock_unlock(&gWsLock);
     };
 
+    gEnvLua.settop(L, wsTbl);
     return 1;
 }
 
@@ -1505,8 +1618,8 @@ static const char *const kB64DecAliases[] = {
 static const char *const kLz4CompAliases[] = {"lz4compress", "crypt.lz4compress"};
 static const char *const kLz4DecompAliases[] = {"lz4decompress", "crypt.lz4decompress"};
 static const char *const kRequestAliases[] = {"request", "http_request", "http.request", "syn.request"};
-static const char *const kHttpGetAliases[] = {"httpget", "HttpGet", "HttpGetAsync"};
-static const char *const kHttpPostAliases[] = {"httppost", "HttpPost", "HttpPostAsync"};
+static const char *const kHttpGetAliases[] = {"httpget", "http_get", "http.get", "HttpGet", "HttpGetAsync"};
+static const char *const kHttpPostAliases[] = {"httppost", "http_post", "http.post", "HttpPost", "HttpPostAsync"};
 static const char *const kWsConnectAliases[] = {"WebSocket.connect", "websocket.connect", "syn.websocket.connect"};
 
 }
@@ -1552,10 +1665,10 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
 
-    envRegisterAliases(L, kRequestAliases, 4, l_request, httpCont);
-    envRegisterAliases(L, kHttpGetAliases, 3, l_httpget, httpCont);
-    envRegisterAliases(L, kHttpPostAliases, 3, l_httppost, httpCont);
-    envRegisterAliases(L, kWsConnectAliases, 3, l_websocket_connect);
+    envRegisterAliases(L, kRequestAliases, sizeof(kRequestAliases) / sizeof(kRequestAliases[0]), l_request, httpCont);
+    envRegisterAliases(L, kHttpGetAliases, sizeof(kHttpGetAliases) / sizeof(kHttpGetAliases[0]), l_httpget, httpCont);
+    envRegisterAliases(L, kHttpPostAliases, sizeof(kHttpPostAliases) / sizeof(kHttpPostAliases[0]), l_httppost, httpCont);
+    envRegisterAliases(L, kWsConnectAliases, sizeof(kWsConnectAliases) / sizeof(kWsConnectAliases[0]), l_websocket_connect);
     gEnvLua.settop(L, envIdx);
 }
 
@@ -1564,13 +1677,75 @@ int envHttpCont(lua_State *L, int status) {
     return gEnvLua.gettop(L);
 }
 
+bool gHttpForceSync = false;
+
+void envDbg(lua_State *L, const char *tag, int r) {
+    int n = gEnvLua.gettop(L);
+    int t = n > 0 ? gEnvLua.type(L, -1) : -1;
+    size_t l = 0;
+    if (t == AETHERIC_LUA_TSTRING) gEnvLua.tolstring(L, -1, &l);
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: %s r=%d top=%d type=%d len=%zu", tag, r, n, t, l]];
+}
+
 int envHttpGetImpl(lua_State *L) {
     [AethericCrashReporter setBreadcrumb:"lua:httpget"];
-    return l_httpget(L);
+    int r = l_httpget(L);
+    envDbg(L, "httpget", r);
+    return r;
 }
 
 int envHttpPostImpl(lua_State *L) {
     return l_httppost(L);
+}
+
+int envHttpServiceGetImpl(lua_State *L) {
+    if (gEnvLua.type(L, 2) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "HttpService:GetAsync expects a url string");
+    }
+    size_t ulen = 0;
+    const char *u = gEnvLua.tolstring(L, 2, &ulen);
+    NSString *url = [[NSString alloc] initWithBytes:u length:ulen encoding:NSUTF8StringEncoding];
+    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
+    if (gEnvLua.gettop(L) >= 4 && gEnvLua.type(L, 4) == AETHERIC_LUA_TTABLE) {
+        mergeHeadersTable(L, 4, headers);
+    }
+    HttpJob j{};
+    j.kind = 1;
+    j.url = url;
+    j.method = @"GET";
+    j.headers = headers;
+    j.bodyData = nil;
+    return runHttpJob(L, j);
+}
+
+int envHttpServicePostImpl(lua_State *L) {
+    if (gEnvLua.type(L, 2) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "HttpService:PostAsync expects a url string");
+    }
+    size_t ulen = 0, blen = 0;
+    const char *u = gEnvLua.tolstring(L, 2, &ulen);
+    const char *b = (gEnvLua.type(L, 3) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, 3, &blen) : nullptr;
+    NSString *url = [[NSString alloc] initWithBytes:u length:ulen encoding:NSUTF8StringEncoding];
+    NSMutableDictionary<NSString *, NSString *> *headers = buildSessionHttpHeaders(L, url);
+    setHeaderCaseInsensitive(headers, @"Content-Type", resolveHttpContentType(L, 4));
+    if (gEnvLua.gettop(L) >= 6 && gEnvLua.type(L, 6) == AETHERIC_LUA_TTABLE) {
+        mergeHeadersTable(L, 6, headers);
+    }
+    HttpJob j{};
+    j.kind = 2;
+    j.url = url;
+    j.method = @"POST";
+    j.headers = headers;
+    j.bodyData = b ? [NSData dataWithBytes:b length:blen] : [NSData data];
+    return runHttpJob(L, j);
+}
+
+int envHttpServiceRequestImpl(lua_State *L) {
+    HttpJob j{};
+    if (!parseRequestJobAt(L, 2, j)) {
+        return 0;
+    }
+    return runHttpJob(L, j);
 }
 
 void envInstallEngineHooks(void) {
@@ -1593,7 +1768,7 @@ void envPumpWebSocketQueue(lua_State *L) {
         os_unfair_lock_lock(&gWsLock);
         auto it = gWsInstances.find(ev.wsId);
         if (it != gWsInstances.end()) {
-            sigRef = ev.isClose ? it->second.closeSignalRef : it->second.msgSignalRef;
+            sigRef = (ev.kind == 1) ? it->second.closeSignalRef : (ev.kind == 2 ? it->second.errorSignalRef : it->second.msgSignalRef);
         }
         os_unfair_lock_unlock(&gWsLock);
         if (sigRef == 0) {
@@ -1617,10 +1792,17 @@ void envPumpWebSocketQueue(lua_State *L) {
                     bool connected = gEnvLua.toboolean(L, -1) != 0;
                     gEnvLua.settop(L, -2);
                     if (connected) {
+                        gEnvLua.getfield(L, connIdx, "_once");
+                        bool isOnce = gEnvLua.toboolean(L, -1) != 0;
+                        gEnvLua.settop(L, -2);
+                        if (isOnce) {
+                            gEnvLua.pushboolean(L, 0);
+                            gEnvLua.setfield(L, connIdx, "Connected");
+                        }
                         gEnvLua.getfield(L, connIdx, "_fn");
                         if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
                             int nargs = 0;
-                            if (!ev.isClose) {
+                            if (ev.kind != 1) {
                                 gEnvLua.pushlstring(L, ev.payload.data(), ev.payload.size());
                                 nargs = 1;
                             }

@@ -26,7 +26,8 @@ static NSString *const kShim =
 
 static NSString *const kSync =
 @"try{var s=JSON.parse(localStorage.getItem('aetheric-menu-settings')||'{}');"
-"['antiAfk','bgKeepAlive'].forEach(function(k){if(k in s)window.webkit.messageHandlers.aetheric.postMessage({type:'setting',key:k,value:!!s[k]})})}catch(e){}";
+"['antiAfk','bgKeepAlive'].forEach(function(k){if(k in s)window.webkit.messageHandlers.aetheric.postMessage({type:'setting',key:k,value:!!s[k]})});"
+"if('fpsCap' in s)window.webkit.messageHandlers.aetheric.postMessage({type:'fpsCap',value:+s.fpsCap||0})}catch(e){}";
 
 @interface AWWindow : UIWindow
 @property (nonatomic, assign) CGRect logo;
@@ -38,7 +39,7 @@ static NSString *const kSync =
 
 - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
     if (self.closed) {
-        BOOL inLogo = CGRectContainsPoint(CGRectInset(self.logo, -8, -8), p);
+        BOOL inLogo = !CGRectIsEmpty(self.logo) && CGRectContainsPoint(CGRectInset(self.logo, -8, -8), p);
         BOOL inEdge = self.edge && (p.x < 22 || p.x > self.bounds.size.width - 22);
         if (!inLogo && !inEdge) return nil;
     }
@@ -55,6 +56,7 @@ static NSString *const kSync =
 @property (nonatomic, strong) UIVisualEffectView *blur;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pending;
 @property (nonatomic, assign) BOOL ready;
+@property (nonatomic, assign) int reloadCount;
 @property (nonatomic, copy) void (^run)(NSString *);
 @end
 
@@ -65,6 +67,38 @@ static NSString *jq(NSString *s) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:@[s ?: @""] options:0 error:nil];
     NSString *j = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
     return [j substringWithRange:NSMakeRange(1, j.length - 2)];
+}
+
+static UIWindow *awGameWindow(UIWindow *excludeWin) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *candidate in ws.windows) {
+            if (candidate == excludeWin || candidate.isHidden || candidate.windowLevel >= UIWindowLevelAlert) {
+                continue;
+            }
+            if (candidate.windowLevel == UIWindowLevelNormal) {
+                return candidate;
+            }
+            if (!fallback) fallback = candidate;
+        }
+    }
+    return fallback;
+}
+
+static void awSyncKeyWindow(AWWindow *menuWin, BOOL open) {
+    if (!menuWin) return;
+    if (open) {
+        if (!menuWin.isKeyWindow) {
+            [menuWin makeKeyWindow];
+        }
+    } else if (menuWin.isKeyWindow) {
+        UIWindow *gw = awGameWindow(menuWin);
+        if (gw) {
+            [gw makeKeyWindow];
+        }
+    }
 }
 
 @implementation AWHost
@@ -127,8 +161,14 @@ static NSString *jq(NSString *s) {
     self.win.windowLevel = UIWindowLevelAlert + 100;
     self.win.backgroundColor = [UIColor clearColor];
     self.win.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    [self.win makeKeyAndVisible];
+    self.win.closed = YES;
+    self.win.hidden = NO;
 
+    [self loadMenuHTML];
+}
+
+- (void)loadMenuHTML {
+    self.ready = NO;
     NSString *h = [[NSString alloc] initWithBytes:kMenuHtml length:kMenuHtmlLen encoding:NSUTF8StringEncoding];
     h = [h stringByReplacingOccurrencesOfString:@"window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog };"
         withString:@"window.Aetheric = { executeSource, toast, appendLog, appendRobloxLog, show(){state.exited=false;state.hidden=false;origLayout();syncVisibility();}, hide(){state.exited=true;state.hidden=true;origLayout();syncVisibility();}, toggle(){(state.hidden||state.exited)?this.show():this.hide();} };"];
@@ -147,9 +187,15 @@ static NSString *jq(NSString *s) {
     [self.web evaluateJavaScript:c completionHandler:nil];
 }
 
-- (void)fallback {
-    [ModMenuManager appendLog:@"System: HTML menu failed to load, using classic menu"];
-    [ModMenuManager setHTMLMode:NO];
+- (void)retryLoadHtml {
+    if (self.reloadCount >= 3 || self != gHost) return;
+    self.reloadCount++;
+    __weak AWHost *me = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AWHost *s = me;
+        if (!s || s != gHost || !s.web) return;
+        [s loadMenuHTML];
+    });
 }
 
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
@@ -158,25 +204,27 @@ static NSString *jq(NSString *s) {
     for (NSString *c in self.pending) [w evaluateJavaScript:c completionHandler:nil];
     [self.pending removeAllObjects];
     __weak AWHost *me = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AWHost *s = me;
         if (!s || s != gHost) return;
         [s.web evaluateJavaScript:@"typeof window.Aetheric==='object'" completionHandler:^(id r, NSError *e) {
+            (void)e;
             if (s != gHost) return;
             if (![r boolValue]) {
-                [s fallback];
-                return;
+                [s retryLoadHtml];
+            } else {
+                s.reloadCount = 0;
             }
         }];
     });
 }
 
 - (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
-    [self fallback];
+    [self retryLoadHtml];
 }
 
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
-    [self fallback];
+    [self retryLoadHtml];
 }
 
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))h {
@@ -186,10 +234,11 @@ static NSString *jq(NSString *s) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {
-    [self fallback];
+    [self loadMenuHTML];
 }
 
 - (void)setOpen:(BOOL)o {
+    awSyncKeyWindow(self.win, o);
     [UIView animateWithDuration:0.22 animations:^{
         self.blur.alpha = o ? 1 : 0;
     }];
@@ -226,7 +275,25 @@ static NSString *jq(NSString *s) {
     } else if ([t isEqualToString:@"openUrl"]) {
         NSURL *u = [NSURL URLWithString:m[@"url"] ?: @""];
         if (u && ([u.scheme isEqualToString:@"https"] || [u.scheme isEqualToString:@"http"])) {
-            [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIApplication *app = [UIApplication sharedApplication];
+                __weak AWHost *me = self;
+                [app openURL:u options:@{} completionHandler:^(BOOL ok) {
+                    if (ok) return;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        AWHost *s = me;
+                        if (s && s.win && s.win.windowScene) {
+                            [s.win.windowScene openURL:u options:nil completionHandler:^(BOOL ok2) {
+                                if (!ok2) {
+                                    dispatch_async(dispatch_get_main_queue(), ^{
+                                        [s js:@"window.Aetheric&&window.Aetheric.toast(\"Couldn't open Safari. Link copied, paste in browser.\")"];
+                                    });
+                                }
+                            }];
+                        }
+                    });
+                }];
+            });
         }
     } else if ([t isEqualToString:@"setUiMode"]) {
         BOOL on = [m[@"html"] boolValue];
@@ -247,7 +314,8 @@ static NSString *jq(NSString *s) {
 - (void)http:(NSDictionary *)m {
     int rid = [m[@"id"] intValue];
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:m[@"url"] ?: @""]];
-    r.HTTPMethod = m[@"method"] ?: @"GET";
+    r.HTTPMethod = [(m[@"method"] ?: @"GET") uppercaseString];
+    r.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     r.timeoutInterval = 20;
     [r setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148" forHTTPHeaderField:@"User-Agent"];
     NSDictionary *hs = m[@"headers"];
@@ -262,7 +330,7 @@ static NSString *jq(NSString *s) {
             code = [NSString stringWithFormat:@"window.__ahRes(%d,0,{},\"\",%@)", rid, jq(err.localizedDescription)];
         } else {
             NSHTTPURLResponse *h = (NSHTTPURLResponse *)resp;
-            NSString *ct = h.allHeaderFields[@"Content-Type"] ?: @"";
+            NSString *ct = [h valueForHTTPHeaderField:@"Content-Type"] ?: @"";
             NSData *dd = d.length > 12 * 1024 * 1024 ? [d subdataWithRange:NSMakeRange(0, 12 * 1024 * 1024)] : d;
             code = [NSString stringWithFormat:@"window.__ahRes(%d,%ld,{\"content-type\":%@},\"%@\",null)", rid, (long)h.statusCode, jq(ct), [dd base64EncodedStringWithOptions:0] ?: @""];
         }

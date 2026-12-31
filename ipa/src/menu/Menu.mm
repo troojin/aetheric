@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import "menu/Menu.h"
 #import "ui/MenuView.h"
 #import "fs/VirtualFS.h"
@@ -15,47 +16,109 @@ static BOOL _attachInFlight = NO;
 static NSUInteger _attachGen = 0;
 static NSUInteger _endGen = 0;
 static NSTimer *_healthTimer = nil;
+static NSTimer *_idleTimer = nil;
+static NSInteger _missCount = 0;
 static BOOL _uiShown = NO;
+
+static dispatch_queue_t bridgeMonitorQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        q = dispatch_queue_create("com.aetheric.bridge.monitor", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+
++ (void)startIdleSessionWatcher {
+    if (_idleTimer) {
+        return;
+    }
+    _idleTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        if (_sessionActive) {
+            return;
+        }
+        if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+            return;
+        }
+        dispatch_async(bridgeMonitorQueue(), ^{
+            if ([[AethericScriptBridge shared] isInGameSession]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!_sessionActive) {
+                        [self onSessionStarted];
+                    }
+                });
+            }
+        });
+    }];
+}
 
 + (void)stopSessionMonitor {
     if (_healthTimer) {
         [_healthTimer invalidate];
         _healthTimer = nil;
     }
+    _missCount = 0;
 }
 
 + (void)startSessionMonitor {
     if (_healthTimer) {
         return;
     }
+    _missCount = 0;
     _healthTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
         (void)timer;
         if (!_sessionActive) {
             [self stopSessionMonitor];
             return;
         }
-        NSInteger health = [[AethericScriptBridge shared] checkSessionHealth];
-        if (health == 2) {
-            if (!_hasConnectedThisSession) {
-                _hasConnectedThisSession = YES;
-                _attachInFlight = NO;
-                _attachGen++;
-                [ModMenuManager appendLog:@"Connected to Roblox VM"];
-                [self showUIWhenLoaded];
-                [self runAutoexecIfNeeded];
+        dispatch_async(bridgeMonitorQueue(), ^{
+            NSInteger health = [[AethericScriptBridge shared] checkSessionHealth];
+            if (health == 2) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!_sessionActive) return;
+                    _missCount = 0;
+                    if (!_hasConnectedThisSession) {
+                        _hasConnectedThisSession = YES;
+                        _attachInFlight = NO;
+                        _attachGen++;
+                        [ModMenuManager appendLog:@"Connected to Roblox VM"];
+                        [self showUIWhenLoaded];
+                    } else {
+                        [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
+                    }
+                });
+            } else if (health == 1) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    _missCount = 0;
+                });
             } else {
-                [ModMenuManager appendLog:@"System: Reconnected to Roblox VM"];
+                BOOL stillInGame = [[AethericScriptBridge shared] isInGameSession];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!_sessionActive) return;
+                    if (!stillInGame) {
+                        _missCount++;
+                        if (_missCount >= 3) {
+                            [self finishSessionEnded];
+                        }
+                    } else {
+                        _missCount = 0;
+                    }
+                });
             }
-        }
+        });
     }];
 }
 
 + (void)showUIWhenLoaded {
-    if (_uiShown) return;
+    if (_uiShown) {
+        [self runAutoexecIfNeeded];
+        return;
+    }
     AethericResetGameLoaded();
     NSString *err = nil;
-    [[AethericScriptBridge shared] executeSource:@"if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) __aeth_loaded()" error:&err];
-    [self pollLoaded:240];
+    [[AethericScriptBridge shared] executeSource:@"if not game:IsLoaded() then game.Loaded:Wait() end task.wait(0.5) __aeth_loaded()" error:&err];
+    [self pollLoaded:40];
 }
 
 + (void)pollLoaded:(NSInteger)left {
@@ -63,9 +126,10 @@ static BOOL _uiShown = NO;
     if (AethericGameLoaded() || left <= 0) {
         _uiShown = YES;
         [ModMenuManager showMenu];
+        [self runAutoexecIfNeeded];
         return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self pollLoaded:left - 1];
     });
 }
@@ -105,27 +169,35 @@ static BOOL _uiShown = NO;
     if (!_sessionActive || gen != _attachGen) {
         return;
     }
-    AethericScriptBridge *bridge = [AethericScriptBridge shared];
-    if ([bridge attach]) {
-        _attachInFlight = NO;
-        _hasConnectedThisSession = YES;
-        [ModMenuManager appendLog:@"Connected to Roblox VM"];
-        [self startSessionMonitor];
-        [self showUIWhenLoaded];
-        [self runAutoexecIfNeeded];
-        return;
-    }
-    if (remaining <= 0) {
-        _attachInFlight = NO;
-        [ModMenuManager appendLog:@"Error: Could not connect to Roblox VM (timed out)" fullDetail:[bridge lastAttachDiagnostic]];
-        if (!_uiShown) {
-            _uiShown = YES;
-            [ModMenuManager showMenu];
-        }
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self attemptAttachWithRetries:remaining - 1 generation:gen];
+    dispatch_async(bridgeMonitorQueue(), ^{
+        AethericScriptBridge *bridge = [AethericScriptBridge shared];
+        BOOL ok = [bridge attach];
+        NSString *diag = ok ? nil : [bridge lastAttachDiagnostic];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!_sessionActive || gen != _attachGen) {
+                return;
+            }
+            if (ok) {
+                _attachInFlight = NO;
+                _hasConnectedThisSession = YES;
+                [ModMenuManager appendLog:@"Connected to Roblox VM"];
+                [self startSessionMonitor];
+                [self showUIWhenLoaded];
+                return;
+            }
+            if (remaining <= 0) {
+                _attachInFlight = NO;
+                [ModMenuManager appendLog:@"Error: Could not connect to Roblox VM (timed out)" fullDetail:diag];
+                if (!_uiShown) {
+                    _uiShown = YES;
+                    [ModMenuManager showMenu];
+                }
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self attemptAttachWithRetries:remaining - 1 generation:gen];
+            });
+        });
     });
 }
 
@@ -133,6 +205,15 @@ static BOOL _uiShown = NO;
     (void)[AethericVirtualFS shared];
     [ModMenuManager appendLog:@"Welcome to Aetheric!"];
     [ModMenuManager appendLog:@"System: Storage and workspace ready"];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        (void)note;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self startIdleSessionWatcher];
+        });
+    }];
     [ModMenuManager setOnRunScript:^(NSString *source) {
         if (!source || source.length == 0) {
             [ModMenuManager appendLog:@"Error: Cannot execute empty script"];
@@ -167,8 +248,8 @@ static BOOL _uiShown = NO;
                 _attachInFlight = YES;
                 _attachGen++;
                 NSUInteger gen = _attachGen;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self attemptAttachWithRetries:90 generation:gen];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self attemptAttachWithRetries:120 generation:gen];
                 });
             }
             return;
@@ -182,7 +263,7 @@ static BOOL _uiShown = NO;
         [ModMenuManager appendLog:@"System: Joined game session"];
         [self trackStatEvent:@"game_join" eventId:[[NSUUID UUID] UUIDString]];
         [self startSessionMonitor];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self attemptAttachWithRetries:120 generation:gen];
         });
     });
@@ -198,7 +279,7 @@ static BOOL _uiShown = NO;
     _attachGen++;
     [[AethericScriptBridge shared] detach];
     [ModMenuManager appendLog:@"System: Left game session"];
-    [ModMenuManager unloadMenu];
+    [ModMenuManager hideMenu];
 }
 
 + (void)trackStatEvent:(NSString *)eventType eventId:(NSString *)eventId {
@@ -229,15 +310,23 @@ static BOOL _uiShown = NO;
     if (gen != _endGen) {
         return;
     }
-    if (![[AethericScriptBridge shared] isInGameSession]) {
-        [self finishSessionEnded];
-        return;
-    }
-    if (remaining <= 0) {
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self scheduleSessionEndCheck:remaining - 1 generation:gen];
+    dispatch_async(bridgeMonitorQueue(), ^{
+        BOOL inSess = [[AethericScriptBridge shared] isInGameSession];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != _endGen) {
+                return;
+            }
+            if (!inSess) {
+                [self finishSessionEnded];
+                return;
+            }
+            if (remaining <= 0) {
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self scheduleSessionEndCheck:remaining - 1 generation:gen];
+            });
+        });
     });
 }
 
@@ -245,10 +334,6 @@ static BOOL _uiShown = NO;
     dispatch_async(dispatch_get_main_queue(), ^{
         _endGen++;
         NSUInteger gen = _endGen;
-        if (![[AethericScriptBridge shared] isInGameSession]) {
-            [self finishSessionEnded];
-            return;
-        }
         [self scheduleSessionEndCheck:16 generation:gen];
     });
 }

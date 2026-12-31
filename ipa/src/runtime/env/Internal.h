@@ -36,6 +36,8 @@ uintptr_t envAtRva(uintptr_t rva);
 
 int envSafePCall(lua_State *L, int nargs, int nresults, int errfunc);
 int envCanYield(lua_State *L);
+void envDbg(lua_State *L, const char *tag, int r);
+extern bool gHttpForceSync;
 int envCompileAndLoadYieldable(lua_State *L, const char *src, size_t len, const char *chunk, bool logErr);
 int envCompileCont(lua_State *L, int status);
 int envHttpCont(lua_State *L, int status);
@@ -67,6 +69,9 @@ void envRegisterRobloxAndDrawingLibs(lua_State *L, int envIdx);
 
 int envHttpGetImpl(lua_State *L);
 int envHttpPostImpl(lua_State *L);
+int envHttpServiceGetImpl(lua_State *L);
+int envHttpServicePostImpl(lua_State *L);
+int envHttpServiceRequestImpl(lua_State *L);
 void envClearNamecallHttpYield(lua_State *L);
 
 void envInstallEngineHooks(void);

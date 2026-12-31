@@ -43,12 +43,15 @@ void showUiWhenLoaded(uint64_t gen) {
     AethericResetGameLoaded();
     std::string err;
     AethericScriptBridge::shared().executeSource("if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) __aeth_loaded()", &err);
-    for (int i = 0; i < 240; i++) {
+    for (int i = 0; i < 40; i++) {
         if (!gSessionActive.load() || gAttachGen.load() != gen) return;
         if (AethericGameLoaded()) break;
-        usleep(500000);
+        usleep(250000);
     }
-    if (gSessionActive.load() && gAttachGen.load() == gen) ModMenuManager::setOverlayVisible(true);
+    if (gSessionActive.load() && gAttachGen.load() == gen) {
+        ModMenuManager::setOverlayVisible(true);
+        runAutoexecIfNeeded();
+    }
 }
 
 void attachRetryWorker(uint64_t gen) {
@@ -62,7 +65,6 @@ void attachRetryWorker(uint64_t gen) {
         if (AethericScriptBridge::shared().attach()) {
             AETH_LOGI("attachRetryWorker: attached to Roblox VM at attempt=%d", i + 1);
             ModMenuManager::appendLog("Connected to Roblox VM");
-            runAutoexecIfNeeded();
             showUiWhenLoaded(gen);
             while (gSessionActive.load() && gAttachGen.load() == gen) {
                 usleep(1000000);

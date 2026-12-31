@@ -47,6 +47,9 @@
         }
         if (error) {
             strongSelf.openState = NO;
+            if (strongSelf.onError) {
+                strongSelf.onError(error.localizedDescription ?: @"WebSocket error");
+            }
             if (strongSelf.onClose) {
                 strongSelf.onClose();
             }
@@ -100,6 +103,14 @@
                                          method:(nullable NSString *)method
                                         headers:(nullable NSDictionary<NSString *, NSString *> *)headers
                                            body:(nullable NSString *)body {
+    NSData *bodyData = (body.length > 0) ? [body dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    return [self performRequestWithURL:urlString method:method headers:headers bodyData:bodyData];
+}
+
++ (AethericHTTPResponse *)performRequestWithURL:(NSString *)urlString
+                                         method:(nullable NSString *)method
+                                        headers:(nullable NSDictionary<NSString *, NSString *> *)headers
+                                       bodyData:(nullable NSData *)bodyData {
     AethericHTTPResponse *resp = [[AethericHTTPResponse alloc] init];
     resp.success = NO;
     resp.statusCode = 0;
@@ -118,15 +129,15 @@
     BOOL isLoopback = ([host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] || [host isEqualToString:@"::1"]);
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = (method.length > 0 ? method.uppercaseString : @"GET");
-    req.timeoutInterval = isLoopback ? 1.0 : 60.0;
+    req.timeoutInterval = isLoopback ? 1.0 : 20.0;
     for (NSString *k in headers) {
         id v = headers[k];
         if ([v isKindOfClass:[NSString class]]) {
             [req setValue:(NSString *)v forHTTPHeaderField:k];
         }
     }
-    if (body.length > 0) {
-        req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+    if (bodyData.length > 0) {
+        req.HTTPBody = bodyData;
     }
 
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -156,7 +167,7 @@
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    long timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isLoopback ? 1500LL : 60000LL) * NSEC_PER_MSEC)));
+    long timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isLoopback ? 1500LL : 22000LL) * NSEC_PER_MSEC)));
     if (timedOut) {
         [task cancel];
         AethericHTTPResponse *fail = [[AethericHTTPResponse alloc] init];

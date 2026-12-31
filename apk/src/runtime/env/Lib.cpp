@@ -1108,7 +1108,7 @@ struct WsConn {
 
 struct WsQueuedEvent {
     uint64_t wsId;
-    bool isClose;
+    int kind;
     std::string payload;
 };
 
@@ -1116,6 +1116,7 @@ struct WsInstanceState {
     std::shared_ptr<WsConn> conn;
     int msgSignalRef = 0;
     int closeSignalRef = 0;
+    int errorSignalRef = 0;
 };
 
 std::vector<WsQueuedEvent> gWsEvents;
@@ -1287,9 +1288,9 @@ void wsShutdown(WsConn &c) {
     wsDetach(att);
 }
 
-void wsPush(uint64_t id, bool isClose, const std::string &payload) {
+void wsPush(uint64_t id, int kind, const std::string &payload) {
     std::lock_guard<std::mutex> g(gWsLock);
-    gWsEvents.push_back({id, isClose, payload});
+    gWsEvents.push_back({id, kind, payload});
 }
 
 void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std::string, std::string> headers) {
@@ -1309,6 +1310,7 @@ void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std
     }
     bool opened = wss ? (env && wsTlsOpen(*c, env, host, port)) : wsPlainOpen(*c, host, port);
     bool ok = false;
+    std::string failReason = "WebSocket connection failed";
     if (opened) {
         uint8_t key[16];
         randomBytes(key, 16);
@@ -1330,11 +1332,19 @@ void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std
             uint8_t b;
             if (!wsReadExact(*c, env, &b, 1)) {
                 ok = false;
+                failReason = "WebSocket handshake EOF";
                 break;
             }
             head.push_back(static_cast<char>(b));
         }
-        ok = ok && head.find(" 101") != std::string::npos;
+        if (ok && head.find(" 101") == std::string::npos) {
+            ok = false;
+            size_t crlf = head.find("\r\n");
+            failReason = "WebSocket handshake rejected: " + (crlf == std::string::npos ? head : head.substr(0, crlf));
+        }
+    }
+    if (!ok) {
+        wsPush(id, 2, failReason);
     }
     if (ok) {
         std::vector<std::pair<std::string, bool>> pend;
@@ -1380,7 +1390,7 @@ void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std
             if (op == 0xA) continue;
             msg.append(reinterpret_cast<const char *>(pl.data()), pl.size());
             if (fin) {
-                wsPush(id, false, msg);
+                wsPush(id, 0, msg);
                 msg.clear();
             }
         }
@@ -1402,21 +1412,23 @@ void wsRun(std::shared_ptr<WsConn> c, uint64_t id, std::string url, std::map<std
         close(c->fd);
         c->fd = -1;
     }
-    wsPush(id, true, "");
+    wsPush(id, 1, "");
     wsDetach(att);
 }
 
-int l_ws_signal_connect(lua_State *L) {
+int wsSignalConnectImpl(lua_State *L, bool once) {
     if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE || gEnvLua.type(L, 2) != AETHERIC_LUA_TFUNCTION) {
         return envRaiseError(L, "Connect expects (signal, callback)");
     }
     gEnvLua.getfield(L, 1, "_listeners");
     int listIdx = gEnvLua.gettop(L);
     int slot = static_cast<int>(gEnvLua.objlen(L, listIdx)) + 1;
-    gEnvLua.createtable(L, 0, 3);
+    gEnvLua.createtable(L, 0, 4);
     int connIdx = gEnvLua.gettop(L);
     gEnvLua.pushboolean(L, 1);
     gEnvLua.setfield(L, connIdx, "Connected");
+    gEnvLua.pushboolean(L, once ? 1 : 0);
+    gEnvLua.setfield(L, connIdx, "_once");
     gEnvLua.pushvalue(L, 2);
     gEnvLua.setfield(L, connIdx, "_fn");
     gEnvLua.pushvalue(L, connIdx);
@@ -1432,13 +1444,23 @@ int l_ws_signal_connect(lua_State *L) {
     return 1;
 }
 
+int l_ws_signal_connect(lua_State *L) {
+    return wsSignalConnectImpl(L, false);
+}
+
+int l_ws_signal_once(lua_State *L) {
+    return wsSignalConnectImpl(L, true);
+}
+
 void createLuaSignalObject(lua_State *L) {
-    gEnvLua.createtable(L, 0, 4);
+    gEnvLua.createtable(L, 0, 5);
     int sigIdx = gEnvLua.gettop(L);
     gEnvLua.createtable(L, 4, 0);
     gEnvLua.setfield(L, sigIdx, "_listeners");
     envRegisterFunction(L, sigIdx, "Connect", l_ws_signal_connect);
     envRegisterFunction(L, sigIdx, "connect", l_ws_signal_connect);
+    envRegisterFunction(L, sigIdx, "Once", l_ws_signal_once);
+    envRegisterFunction(L, sigIdx, "once", l_ws_signal_once);
 }
 
 std::shared_ptr<WsConn> wsFind(lua_State *L) {
@@ -1480,6 +1502,49 @@ int l_ws_close(lua_State *L) {
     return 0;
 }
 
+static bool equalsIgnoreCaseStr(const std::string &a, const std::string &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        if (tolower(static_cast<unsigned char>(a[i])) != tolower(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
+
+static void setHeaderCaseInsensitive(std::map<std::string, std::string> &headers, const std::string &key, const std::string &value) {
+    if (key.empty()) return;
+    for (auto it = headers.begin(); it != headers.end();) {
+        if (equalsIgnoreCaseStr(it->first, key) && it->first != key) {
+            it = headers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    headers[key] = value;
+}
+
+static std::string findHeaderCaseInsensitive(const std::map<std::string, std::string> &headers, const std::string &key) {
+    for (const auto &kv : headers) {
+        if (equalsIgnoreCaseStr(kv.first, key)) return kv.second;
+    }
+    return "";
+}
+
+static void mergeHeadersTable(lua_State *L, int tblIdx, std::map<std::string, std::string> &headers) {
+    if (gEnvLua.type(L, tblIdx) != AETHERIC_LUA_TTABLE) return;
+    gEnvLua.pushnil(L);
+    while (gEnvLua.next(L, tblIdx) != 0) {
+        if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            size_t kl = 0, vl = 0;
+            const char *k = gEnvLua.tolstring(L, -2, &kl);
+            const char *v = gEnvLua.tolstring(L, -1, &vl);
+            if (k && v) setHeaderCaseInsensitive(headers, std::string(k, kl), std::string(v, vl));
+        }
+        gEnvLua.settop(L, -2);
+    }
+}
+
+static std::map<std::string, std::string> buildSessionHttpHeaders(lua_State *L, const std::string &url);
+
 int l_websocket_connect(lua_State *L) {
     size_t len = 0;
     const char *u = gEnvLua.tolstring(L, 1, &len);
@@ -1488,18 +1553,9 @@ int l_websocket_connect(lua_State *L) {
     if (url.rfind("ws://", 0) != 0 && url.rfind("wss://", 0) != 0) {
         return envRaiseError(L, "WebSocket url must start with ws:// or wss://");
     }
-    std::map<std::string, std::string> hdr;
+    std::map<std::string, std::string> hdr = buildSessionHttpHeaders(L, url);
     if (gEnvLua.gettop(L) >= 2 && gEnvLua.type(L, 2) == AETHERIC_LUA_TTABLE) {
-        gEnvLua.pushnil(L);
-        while (gEnvLua.next(L, 2) != 0) {
-            if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-                size_t kl = 0, vl = 0;
-                const char *k = gEnvLua.tolstring(L, -2, &kl);
-                const char *v = gEnvLua.tolstring(L, -1, &vl);
-                if (k && v) hdr[std::string(k, kl)] = std::string(v, vl);
-            }
-            gEnvLua.settop(L, -2);
-        }
+        mergeHeadersTable(L, 2, hdr);
     }
     uint64_t id;
     auto conn = std::make_shared<WsConn>();
@@ -1507,12 +1563,14 @@ int l_websocket_connect(lua_State *L) {
         std::lock_guard<std::mutex> g(gWsLock);
         id = gNextWsId++;
     }
-    gEnvLua.createtable(L, 0, 6);
+    gEnvLua.createtable(L, 0, 8);
     int wsTbl = gEnvLua.gettop(L);
     gEnvLua.pushnumber(L, static_cast<double>(id));
     gEnvLua.setfield(L, wsTbl, "__ovr_ws_id");
     envRegisterFunction(L, wsTbl, "Send", l_ws_send);
+    envRegisterFunction(L, wsTbl, "send", l_ws_send);
     envRegisterFunction(L, wsTbl, "Close", l_ws_close);
+    envRegisterFunction(L, wsTbl, "close", l_ws_close);
     createLuaSignalObject(L);
     gEnvLua.pushvalue(L, -1);
     int msgRef = gEnvLua.ref(L, -1);
@@ -1523,12 +1581,18 @@ int l_websocket_connect(lua_State *L) {
     int closeRef = gEnvLua.ref(L, -1);
     gEnvLua.settop(L, -2);
     gEnvLua.setfield(L, wsTbl, "OnClose");
+    createLuaSignalObject(L);
+    gEnvLua.pushvalue(L, -1);
+    int errRef = gEnvLua.ref(L, -1);
+    gEnvLua.settop(L, -2);
+    gEnvLua.setfield(L, wsTbl, "OnError");
     {
         std::lock_guard<std::mutex> g(gWsLock);
         WsInstanceState st;
         st.conn = conn;
         st.msgSignalRef = msgRef;
         st.closeSignalRef = closeRef;
+        st.errorSignalRef = errRef;
         gWsInstances[id] = st;
     }
     std::thread(wsRun, conn, id, url, hdr).detach();
@@ -1626,6 +1690,7 @@ struct PendingHttp {
     bool done = false;
     HttpJob job;
     AethericHTTPResponse resp;
+    std::chrono::steady_clock::time_point t0;
 };
 
 std::mutex gHttpLock;
@@ -1633,20 +1698,32 @@ std::unordered_map<int, PendingHttp> gHttpPending;
 int gHttpNextId = 1;
 int gHttpWaitRef = 0;
 
-bool parseRequestJob(lua_State *L, HttpJob &j) {
+void getTableFieldAny(lua_State *L, int tblIdx, const char *k1, const char *k2) {
+    gEnvLua.getfield(L, tblIdx, k1);
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TNIL && k2) {
+        gEnvLua.settop(L, -2);
+        gEnvLua.getfield(L, tblIdx, k2);
+    }
+}
+
+std::string upperMethodStr(std::string m) {
+    for (char &c : m) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return m.empty() ? "GET" : m;
+}
+
+bool parseRequestJobAt(lua_State *L, int tblIdx, HttpJob &j) {
     j.kind = 0;
-    if (gEnvLua.type(L, 1) != AETHERIC_LUA_TTABLE) {
+    if (gEnvLua.type(L, tblIdx) != AETHERIC_LUA_TTABLE) {
         envRaiseError(L, "request expects options table");
         return false;
     }
-    gEnvLua.getfield(L, 1, "Url");
-    if (gEnvLua.type(L, -1) != AETHERIC_LUA_TSTRING) {
-        gEnvLua.settop(L, -2);
-        gEnvLua.getfield(L, 1, "url");
-    }
+    getTableFieldAny(L, tblIdx, "Url", "url");
     size_t ulen = 0;
-    const char *u = gEnvLua.tolstring(L, -1, &ulen);
+    const char *u = (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, -1, &ulen) : nullptr;
     if (!u) {
+        gEnvLua.settop(L, -2);
         envRaiseError(L, "request missing Url");
         return false;
     }
@@ -1654,30 +1731,46 @@ bool parseRequestJob(lua_State *L, HttpJob &j) {
     gEnvLua.settop(L, -2);
 
     j.method = "GET";
-    gEnvLua.getfield(L, 1, "Method");
+    getTableFieldAny(L, tblIdx, "Method", "method");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-        const char *m = gEnvLua.tolstring(L, -1, nullptr);
-        if (m) j.method = m;
+        size_t mlen = 0;
+        const char *m = gEnvLua.tolstring(L, -1, &mlen);
+        if (m && mlen > 0) j.method = upperMethodStr(std::string(m, mlen));
     }
     gEnvLua.settop(L, -2);
 
     j.headers = buildSessionHttpHeaders(L, j.url);
-    gEnvLua.getfield(L, 1, "Headers");
+    getTableFieldAny(L, tblIdx, "Headers", "headers");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
-        int hIdx = gEnvLua.gettop(L);
+        mergeHeadersTable(L, gEnvLua.gettop(L), j.headers);
+    }
+    gEnvLua.settop(L, -2);
+
+    getTableFieldAny(L, tblIdx, "Cookies", "cookies");
+    if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
+        int cIdx = gEnvLua.gettop(L);
+        std::string joined;
         gEnvLua.pushnil(L);
-        while (gEnvLua.next(L, hIdx) != 0) {
+        while (gEnvLua.next(L, cIdx) != 0) {
             if (gEnvLua.type(L, -2) == AETHERIC_LUA_TSTRING && gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
-                const char *k = gEnvLua.tolstring(L, -2, nullptr);
-                const char *v = gEnvLua.tolstring(L, -1, nullptr);
-                if (k && v) j.headers[k] = v;
+                size_t kl = 0, vl = 0;
+                const char *k = gEnvLua.tolstring(L, -2, &kl);
+                const char *v = gEnvLua.tolstring(L, -1, &vl);
+                if (k && v) {
+                    if (!joined.empty()) joined += "; ";
+                    joined += std::string(k, kl) + "=" + std::string(v, vl);
+                }
             }
             gEnvLua.settop(L, -2);
+        }
+        if (!joined.empty()) {
+            std::string existing = findHeaderCaseInsensitive(j.headers, "Cookie");
+            setHeaderCaseInsensitive(j.headers, "Cookie", existing.empty() ? joined : (existing + "; " + joined));
         }
     }
     gEnvLua.settop(L, -2);
 
-    gEnvLua.getfield(L, 1, "Body");
+    getTableFieldAny(L, tblIdx, "Body", "body");
     if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
         size_t blen = 0;
         const char *b = gEnvLua.tolstring(L, -1, &blen);
@@ -1685,6 +1778,33 @@ bool parseRequestJob(lua_State *L, HttpJob &j) {
     }
     gEnvLua.settop(L, -2);
     return true;
+}
+
+bool parseRequestJob(lua_State *L, HttpJob &j) {
+    return parseRequestJobAt(L, 1, j);
+}
+
+std::string resolveHttpContentType(lua_State *L, int idx) {
+    int t = gEnvLua.type(L, idx);
+    if (t == AETHERIC_LUA_TSTRING) {
+        size_t len = 0;
+        const char *s = gEnvLua.tolstring(L, idx, &len);
+        if (s && len > 0) return std::string(s, len);
+    } else if (t == AETHERIC_LUA_TUSERDATA) {
+        int saved = gEnvLua.gettop(L);
+        gEnvLua.getfield(L, idx, "Name");
+        std::string name;
+        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TSTRING) {
+            const char *ns = gEnvLua.tolstring(L, -1, nullptr);
+            if (ns) name = ns;
+        }
+        gEnvLua.settop(L, saved);
+        if (name == "ApplicationUrlEncoded") return "application/x-www-form-urlencoded";
+        if (name == "TextPlain") return "text/plain";
+        if (name == "TextXml") return "text/xml";
+        if (name == "ApplicationXml") return "application/xml";
+    }
+    return "application/json";
 }
 
 bool parseGetJob(lua_State *L, HttpJob &j) {
@@ -1715,7 +1835,7 @@ bool parsePostJob(lua_State *L, HttpJob &j) {
     j.url.assign(u, ulen);
     j.method = "POST";
     j.headers = buildSessionHttpHeaders(L, j.url);
-    j.headers["Content-Type"] = "application/json";
+    setHeaderCaseInsensitive(j.headers, "Content-Type", resolveHttpContentType(L, urlIdx + 2));
     if (b) j.body.assign(b, blen);
     return true;
 }
@@ -1745,12 +1865,20 @@ const char *httpFailMsg(const HttpJob &j) {
     return j.kind == 2 ? "HTTP POST failed" : "HTTP request failed";
 }
 
+static std::string extractHttpHost(const std::string &url) {
+    size_t hs = url.find("://");
+    std::string dh = url.substr(hs == std::string::npos ? 0 : hs + 3);
+    size_t slash = dh.find('/');
+    return slash == std::string::npos ? dh : dh.substr(0, slash);
+}
+
 int l_http_poll(lua_State *L) {
     int ok = 0;
     int id = gEnvLua.tointegerx(L, 1, &ok);
     int state = 0;
     HttpJob j;
     AethericHTTPResponse resp;
+    std::chrono::steady_clock::time_point t0;
     {
         std::lock_guard<std::mutex> lock(gHttpLock);
         auto it = gHttpPending.find(id);
@@ -1762,6 +1890,7 @@ int l_http_poll(lua_State *L) {
             state = 2;
             j = std::move(it->second.job);
             resp = std::move(it->second.resp);
+            t0 = it->second.t0;
             gHttpPending.erase(it);
         }
     }
@@ -1774,6 +1903,11 @@ int l_http_poll(lua_State *L) {
         gEnvLua.pushinteger(L, 2);
         gEnvLua.pushstring(L, "HTTP request lost");
         return 2;
+    }
+    if (j.kind == 0 || !resp.success) {
+        int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+        ModMenuManager::appendLog("Debug: http< " + j.method + " " + extractHttpHost(j.url) + " ok=" + std::to_string((int)resp.success) +
+                                  " code=" + std::to_string((int)resp.statusCode) + " len=" + std::to_string(resp.body.size()) + " ms=" + std::to_string(ms));
     }
     if (j.kind == 0) {
         gEnvLua.pushinteger(L, 1);
@@ -1819,6 +1953,15 @@ void prepareHttpWait(lua_State *L) {
         }
     }
     gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
+    if (gGenvRef != 0 && gEnvLua.getref) {
+        gEnvLua.getref(L, gGenvRef);
+        auto *gv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
+        auto *pv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -2));
+        if (gv && gv->tt == AETHERIC_LUA_TTABLE && pv && pv->tt == AETHERIC_LUA_TFUNCTION && gEnvLua.offsets) {
+            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(pv->value) + gEnvLua.offsets->closureEnv) = reinterpret_cast<void *>(gv->value);
+        }
+        gEnvLua.settop(L, -2);
+    }
     if (envSafePCall(L, 1, 1, 0) != 0) {
         gEnvLua.settop(L, savedTop);
         return;
@@ -1842,6 +1985,7 @@ int startHttpJob(const HttpJob &j) {
         }
         id = gHttpNextId++;
         gHttpPending[id].job = j;
+        gHttpPending[id].t0 = std::chrono::steady_clock::now();
     }
     std::thread([id, j]() {
         AethericHTTPResponse r = AethericNetworking::performRequest(j.url, j.method, j.headers, j.body);
@@ -1856,7 +2000,7 @@ int startHttpJob(const HttpJob &j) {
 }
 
 int runHttpJob(lua_State *L, const HttpJob &j) {
-    if (envCanYield(L)) {
+    if (!gHttpForceSync && envCanYield(L)) {
         if (gHttpWaitRef == 0) prepareHttpWait(L);
         if (gHttpWaitRef != 0) {
             int id = startHttpJob(j);
@@ -1871,7 +2015,13 @@ int runHttpJob(lua_State *L, const HttpJob &j) {
             return gEnvLua.gettop(L);
         }
     }
+    size_t hs = j.url.find("://");
+    std::string dh = j.url.substr(hs == std::string::npos ? 0 : hs + 3);
+    dh = dh.substr(0, dh.find('/'));
+    ModMenuManager::appendLog("Debug: http> " + j.method + " " + dh);
+    auto t0 = std::chrono::steady_clock::now();
     AethericHTTPResponse resp = AethericNetworking::performRequest(j.url, j.method, j.headers, j.body);
+    ModMenuManager::appendLog("Debug: http< " + dh + " ok=" + std::to_string((int)resp.success) + " code=" + std::to_string((int)resp.statusCode) + " ms=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
     if (j.kind == 0) {
         pushRequestResult(L, resp);
         return 1;
@@ -1909,8 +2059,8 @@ const char *const kB64DecAliases[] = {"base64decode", "base64_decode", "crypt.ba
 const char *const kLz4CompAliases[] = {"lz4compress", "crypt.lz4compress"};
 const char *const kLz4DecompAliases[] = {"lz4decompress", "crypt.lz4decompress"};
 const char *const kRequestAliases[] = {"request", "http_request", "http.request", "syn.request"};
-const char *const kHttpGetAliases[] = {"httpget", "HttpGet", "HttpGetAsync"};
-const char *const kHttpPostAliases[] = {"httppost", "HttpPost", "HttpPostAsync"};
+const char *const kHttpGetAliases[] = {"httpget", "http_get", "http.get", "HttpGet", "HttpGetAsync"};
+const char *const kHttpPostAliases[] = {"httppost", "http_post", "http.post", "HttpPost", "HttpPostAsync"};
 const char *const kWsConnectAliases[] = {"WebSocket.connect", "websocket.connect", "syn.websocket.connect"};
 
 }
@@ -1951,15 +2101,70 @@ int envHttpCont(lua_State *L, int status) {
     return gEnvLua.gettop(L);
 }
 
+bool gHttpForceSync = false;
+
+void envDbg(lua_State *L, const char *tag, int r) {
+    int n = gEnvLua.gettop(L);
+    int t = n > 0 ? gEnvLua.type(L, -1) : -1;
+    size_t l = 0;
+    if (t == AETHERIC_LUA_TSTRING) gEnvLua.tolstring(L, -1, &l);
+    ModMenuManager::appendLog(std::string("Debug: ") + tag + " r=" + std::to_string(r) + " top=" + std::to_string(n) + " type=" + std::to_string(t) + " len=" + std::to_string(l));
+}
+
 int envHttpGetImpl(lua_State *L) {
     HttpJob j;
     if (!parseGetJob(L, j)) return 0;
-    return runHttpJob(L, j);
+    int r = runHttpJob(L, j);
+    envDbg(L, "httpget", r);
+    return r;
 }
 
 int envHttpPostImpl(lua_State *L) {
     HttpJob j;
     if (!parsePostJob(L, j)) return 0;
+    return runHttpJob(L, j);
+}
+
+int envHttpServiceGetImpl(lua_State *L) {
+    if (gEnvLua.type(L, 2) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "HttpService:GetAsync expects a url string");
+    }
+    size_t ulen = 0;
+    const char *u = gEnvLua.tolstring(L, 2, &ulen);
+    HttpJob j;
+    j.kind = 1;
+    j.url.assign(u, ulen);
+    j.method = "GET";
+    j.headers = buildSessionHttpHeaders(L, j.url);
+    if (gEnvLua.gettop(L) >= 4 && gEnvLua.type(L, 4) == AETHERIC_LUA_TTABLE) {
+        mergeHeadersTable(L, 4, j.headers);
+    }
+    return runHttpJob(L, j);
+}
+
+int envHttpServicePostImpl(lua_State *L) {
+    if (gEnvLua.type(L, 2) != AETHERIC_LUA_TSTRING) {
+        return envRaiseError(L, "HttpService:PostAsync expects a url string");
+    }
+    size_t ulen = 0, blen = 0;
+    const char *u = gEnvLua.tolstring(L, 2, &ulen);
+    const char *b = (gEnvLua.type(L, 3) == AETHERIC_LUA_TSTRING) ? gEnvLua.tolstring(L, 3, &blen) : nullptr;
+    HttpJob j;
+    j.kind = 2;
+    j.url.assign(u, ulen);
+    j.method = "POST";
+    j.headers = buildSessionHttpHeaders(L, j.url);
+    setHeaderCaseInsensitive(j.headers, "Content-Type", resolveHttpContentType(L, 4));
+    if (b) j.body.assign(b, blen);
+    if (gEnvLua.gettop(L) >= 6 && gEnvLua.type(L, 6) == AETHERIC_LUA_TTABLE) {
+        mergeHeadersTable(L, 6, j.headers);
+    }
+    return runHttpJob(L, j);
+}
+
+int envHttpServiceRequestImpl(lua_State *L) {
+    HttpJob j;
+    if (!parseRequestJobAt(L, 2, j)) return 0;
     return runHttpJob(L, j);
 }
 
@@ -2030,7 +2235,9 @@ void envPumpWebSocketQueue(lua_State *L) {
         {
             std::lock_guard<std::mutex> g(gWsLock);
             auto it = gWsInstances.find(ev.wsId);
-            if (it != gWsInstances.end()) sigRef = ev.isClose ? it->second.closeSignalRef : it->second.msgSignalRef;
+            if (it != gWsInstances.end()) {
+                sigRef = (ev.kind == 1) ? it->second.closeSignalRef : (ev.kind == 2 ? it->second.errorSignalRef : it->second.msgSignalRef);
+            }
         }
         if (sigRef == 0) continue;
         gEnvLua.getref(L, sigRef);
@@ -2050,10 +2257,17 @@ void envPumpWebSocketQueue(lua_State *L) {
                     bool on = gEnvLua.toboolean(L, -1) != 0;
                     gEnvLua.settop(L, -2);
                     if (on) {
+                        gEnvLua.getfield(L, connIdx, "_once");
+                        bool isOnce = gEnvLua.toboolean(L, -1) != 0;
+                        gEnvLua.settop(L, -2);
+                        if (isOnce) {
+                            gEnvLua.pushboolean(L, 0);
+                            gEnvLua.setfield(L, connIdx, "Connected");
+                        }
                         gEnvLua.getfield(L, connIdx, "_fn");
                         if (gEnvLua.type(L, -1) == AETHERIC_LUA_TFUNCTION) {
                             int nargs = 0;
-                            if (!ev.isClose) {
+                            if (ev.kind != 1) {
                                 gEnvLua.pushlstring(L, ev.payload.data(), ev.payload.size());
                                 nargs = 1;
                             }

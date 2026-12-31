@@ -41,11 +41,11 @@ def main(path):
     schemes = [s for t in info.get("CFBundleURLTypes", []) for s in t.get("CFBundleURLSchemes", [])]
     check("aetheric:// url scheme registered", "aetheric" in schemes, ",".join(schemes))
     check("audio background mode", "audio" in info.get("UIBackgroundModes", []))
-    dy = base + "Frameworks/ModMenu.dylib"
-    check("ModMenu.dylib bundled", dy in names)
+    dy = base + "Frameworks/troojinfromohio.dylib"
+    check("troojinfromohio.dylib bundled", dy in names)
     if dy in names:
         d = z.read(dy)
-        check("ModMenu.dylib is arm64 mach-o", d[:4] == b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I", d, 4)[0] == 0x0100000C)
+        check("troojinfromohio.dylib is arm64 mach-o", d[:4] == b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I", d, 4)[0] == 0x0100000C)
         for s in (b"auth/exchange", b"mode=app&ticket=", b"tryLoginExchange"):
             check(f"dylib contains {s.decode()}", s in d)
     main_bin = z.read(base + exe)
@@ -53,7 +53,7 @@ def main(path):
     if refs is None:
         check("main executable is thin arm64 mach-o", False, "fat or unknown header")
     else:
-        check("main executable loads ModMenu.dylib", any("ModMenu" in r for r in refs))
+        check("main executable loads troojinfromohio.dylib", any("troojinfromohio" in r for r in refs))
     check("embedded.mobileprovision absent or present (info only)", True, "present" if base + "embedded.mobileprovision" in names else "absent, needs re-sign")
     print()
     print("OK" if all(rows) else "PROBLEMS FOUND")

@@ -6,6 +6,8 @@
 #include "network/Networking.h"
 #include "runtime/bridge/LuaAPI.h"
 #include "runtime/env/API.h"
+#include "runtime/env/Rewrite.h"
+#include "runtime/env/Yield.h"
 #include "ui/MenuView.h"
 
 #include "Luau/Allocator.h"
@@ -114,7 +116,7 @@ void *gLastJob = nullptr;
 void *gScriptContext = nullptr;
 lua_State *gGlobalState = nullptr;
 bool gAttached = false;
-bool gExecBusy = false;
+std::atomic<bool> gExecBusy{false};
 bool gPendingRetryScheduled = false;
 int64_t gLastGameStepMs = 0;
 std::unordered_map<lua_State *, uint32_t> gThreadIdentities;
@@ -402,9 +404,21 @@ void fallbackSetProtoCaps(lua_State *L, int idx, const uint64_t *capsPtr) {
     *reinterpret_cast<const uint64_t **>(p + gAPI.off->protoCaps) = ptr;
 }
 
+struct BridgeCallS {
+    void *func;
+    int nresults;
+};
+
+static void bridgeSyncFCall(lua_State *L, void *ud) {
+    auto *c = reinterpret_cast<BridgeCallS *>(ud);
+    if (gEnvAPI.luaD_call) {
+        gEnvAPI.luaD_call(L, c->func, c->nresults, 0);
+    }
+}
+
 int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
     const auto *off = gEnvAPI.offsets;
-    if (!L || !off || !gEnvAPI.luaD_pcall || !gEnvAPI.luaF_call || !gAPI.luaGetTop) {
+    if (!L || !off || !gEnvAPI.luaD_pcall || (!gEnvAPI.luaD_call && !gEnvAPI.luaF_call) || !gAPI.luaGetTop) {
         return 2;
     }
     int topIdx = gAPI.luaGetTop(L);
@@ -426,12 +440,8 @@ int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
             ef = efPtr - stack;
         }
     }
-    struct BridgeCallS {
-        void *func;
-        int nresults;
-    };
     BridgeCallS c{func, nresults};
-    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaF_call, &c, oldFunc, ef);
+    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaD_call ? bridgeSyncFCall : gEnvAPI.luaF_call, &c, oldFunc, ef);
 }
 
 int fallbackPCall(lua_State *L, int nargs, int nresults, int errfunc) {
@@ -1055,11 +1065,11 @@ struct CompileJob {
     bool ok;
 };
 
-void compileForRobloxCore(CompileJob *job) {
+void compileForRobloxOnce(CompileJob *job, const char *psrc, size_t plen) {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     Luau::ParseOptions parseOptions;
-    Luau::ParseResult parseResult = Luau::Parser::parse(job->source, job->sourceLen, names, allocator, parseOptions);
+    Luau::ParseResult parseResult = Luau::Parser::parse(psrc, plen, names, allocator, parseOptions);
     if (!parseResult.errors.empty()) {
         const Luau::ParseError &err = parseResult.errors.front();
         *job->outError = ":" + std::to_string(err.getLocation().begin.line + 1) + ": " + err.what();
@@ -1068,8 +1078,8 @@ void compileForRobloxCore(CompileJob *job) {
     }
     try {
         Luau::CompileOptions opts;
-        opts.optimizationLevel = job->sourceLen > 131072 ? 0 : 1;
-        opts.debugLevel = job->sourceLen > 131072 ? 1 : 2;
+        opts.optimizationLevel = 1;
+        opts.debugLevel = plen > 131072 ? 1 : 2;
         opts.typeInfoLevel = 0;
         opts.coverageLevel = 0;
 
@@ -1090,6 +1100,27 @@ void compileForRobloxCore(CompileJob *job) {
         *job->outError = e.what();
         job->ok = false;
     }
+}
+
+void compileForRobloxCore(CompileJob *job) {
+    const char *src = job->source;
+    size_t len = job->sourceLen;
+    if (len >= 3 && static_cast<unsigned char>(src[0]) == 0xEF &&
+        static_cast<unsigned char>(src[1]) == 0xBB && static_cast<unsigned char>(src[2]) == 0xBF) {
+        src += 3;
+        len -= 3;
+    }
+    while (len > 0 && src[len - 1] == '\0') {
+        len--;
+    }
+    std::string inst;
+    if (len > 16384 && aethInstrument(src, len, inst)) {
+        compileForRobloxOnce(job, inst.data(), inst.size());
+        if (job->ok) return;
+        job->outError->clear();
+        job->outBytecode->clear();
+    }
+    compileForRobloxOnce(job, src, len);
 }
 
 void *compileForRobloxThreadEntry(void *arg) {
@@ -1153,6 +1184,11 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
         std::smatch m;
         if (std::regex_match(current, m, standaloneRx) && m.size() >= 2) {
             std::string url = m[1].str();
+            std::string lowerUrl = url;
+            for (char &ch : lowerUrl) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+            if (lowerUrl.find("luarmor.net") != std::string::npos) {
+                return current;
+            }
             auto it = cache.find(url);
             if (it == cache.end()) {
                 ModMenuManager::appendLog("System: Fetching " + url);
@@ -1187,6 +1223,9 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
     std::vector<std::string> urls;
     for (auto it = begin; it != end; ++it) {
         std::string u = (*it)[1].str();
+        std::string lu = u;
+        for (char &ch : lu) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        if (lu.find("luarmor.net") != std::string::npos) continue;
         if (cache.find(u) == cache.end() && std::find(urls.begin(), urls.end(), u) == urls.end()) {
             urls.push_back(u);
         }
@@ -1217,16 +1256,22 @@ std::string preprocessHttpLoadstrings(const std::string &source, std::string *ou
         const std::smatch &m = *it;
         rewritten.append(current, lastPos, static_cast<size_t>(m.position()) - lastPos);
         std::string url = m[1].str();
+        std::string lu = url;
+        for (char &ch : lu) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        if (lu.find("luarmor.net") != std::string::npos) {
+            rewritten.append(current, static_cast<size_t>(m.position()), static_cast<size_t>(m.length()));
+            lastPos = static_cast<size_t>(m.position() + m.length());
+            continue;
+        }
         auto cit = cache.find(url);
         std::string body;
         if (cit == cache.end()) {
             ModMenuManager::appendLog("System: Fetching " + url);
             AethericHTTPResponse resp = AethericNetworking::performRequest(url, "GET", {}, "");
             if (!resp.success || resp.body.empty()) {
-                if (outError) {
-                    *outError = "HTTP fetch failed (status " + std::to_string(resp.statusCode) + ")";
-                }
-                return "";
+                rewritten.append(current, static_cast<size_t>(m.position()), static_cast<size_t>(m.length()));
+                lastPos = static_cast<size_t>(m.position() + m.length());
+                continue;
             }
             ModMenuManager::appendLog("System: Loaded " + std::to_string(resp.body.size()) + " bytes from URL");
             cache[url] = resp.body;
@@ -1245,24 +1290,31 @@ uint32_t bridgeGetIdentity(lua_State *L) {
     if (!L || !gAPI.luaGetThreadData || !gAPI.off) {
         return 8;
     }
-    {
-        std::lock_guard<std::mutex> lock(gBridgeLock);
-        auto it = gThreadIdentities.find(L);
-        if (it != gThreadIdentities.end()) {
-            return it->second;
-        }
-    }
     uint8_t *extra = reinterpret_cast<uint8_t *>(gAPI.luaGetThreadData(L));
-    if (!isPlausiblePtr(reinterpret_cast<uintptr_t>(extra))) {
-        return 2;
+    if (isPlausiblePtr(reinterpret_cast<uintptr_t>(extra))) {
+        if (gAPI.off->extraIdentity) {
+            return *reinterpret_cast<uint32_t *>(extra + gAPI.off->extraIdentity);
+        }
+        uint64_t caps = *reinterpret_cast<uint64_t *>(extra + gAPI.off->extraCapabilities);
+        return (caps == kFullCapabilities || (caps & 0x3fULL) == 0x3fULL) ? 8u : 2u;
     }
-    uint64_t caps = *reinterpret_cast<uint64_t *>(extra + gAPI.off->extraCapabilities);
-    return (caps == kFullCapabilities || (caps & 0x3fULL) == 0x3fULL) ? 8u : 2u;
+    std::lock_guard<std::mutex> lock(gBridgeLock);
+    auto it = gThreadIdentities.find(L);
+    if (it != gThreadIdentities.end()) {
+        return it->second;
+    }
+    return 2;
 }
 
 void bridgeSetIdentity(lua_State *L, uint32_t identity) {
     if (!L) {
         return;
+    }
+    if (gAPI.luaGetThreadData && gAPI.off && gAPI.off->extraIdentity) {
+        uint8_t *extra = reinterpret_cast<uint8_t *>(gAPI.luaGetThreadData(L));
+        if (isPlausiblePtr(reinterpret_cast<uintptr_t>(extra))) {
+            *reinterpret_cast<uint32_t *>(extra + gAPI.off->extraIdentity) = identity;
+        }
     }
     std::lock_guard<std::mutex> lock(gBridgeLock);
     gThreadIdentities[L] = identity;
@@ -1351,7 +1403,7 @@ void populateEnvAPI(uintptr_t base, const VersionOffsets *off) {
     gEnvAPI.luaD_call = gAPI.luaDCall;
     gEnvAPI.luaD_pcall = gAPI.luaDPcall;
     gEnvAPI.luaF_call = reinterpret_cast<decltype(gEnvAPI.luaF_call)>(at(off->luaFCall));
-    gEnvAPI.pcall = (gEnvAPI.luaD_pcall && gEnvAPI.luaF_call) ? bridgeSafePCall : (off->luaPCall ? reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall)) : fallbackPCall);
+    gEnvAPI.pcall = (gEnvAPI.luaD_pcall && (gEnvAPI.luaD_call || gEnvAPI.luaF_call)) ? bridgeSafePCall : (off->luaPCall ? reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall)) : fallbackPCall);
     gEnvAPI.visitgco = reinterpret_cast<decltype(gEnvAPI.visitgco)>(at(off->luaMVisitGco));
     gEnvAPI.newLstr = gAPI.luaSNewLstr;
     gEnvAPI.newLclosure = gAPI.luaFNewLclosure;
@@ -1433,7 +1485,7 @@ bool resolveRobloxLib() {
         gLastAttachDiag = "libroblox.so not loaded";
         return false;
     }
-    const VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.750.2046");
+    const VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.751.1608");
     auto at = [base](uintptr_t rva) -> uintptr_t {
         return rva ? (base + rva) : 0;
     };
@@ -1470,6 +1522,7 @@ lua_State *decodeStateFromScriptContext(void *sc) {
     }
     uintptr_t scAddr = reinterpret_cast<uintptr_t>(sc);
     uintptr_t stride = gAPI.off->scriptContextStride ? gAPI.off->scriptContextStride : 0x320;
+    const uint8_t ttOff = (gAPI.off->shortVersion && strncmp(gAPI.off->shortVersion, "2.751.", 6) == 0) ? 0 : 1;
     for (uint32_t idx = 0; idx < 8; idx++) {
         uintptr_t encAddr = scAddr + gAPI.off->scriptContextState0 + static_cast<uintptr_t>(idx) * stride;
         uint32_t rawLo = *reinterpret_cast<const uint32_t *>(encAddr);
@@ -1480,7 +1533,7 @@ lua_State *decodeStateFromScriptContext(void *sc) {
         uintptr_t candidate = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
         if (isPlausiblePtr(candidate)) {
             const uint8_t *rawObj = reinterpret_cast<const uint8_t *>(candidate);
-            if (rawObj[1] == AETHERIC_LUA_TTHREAD) {
+            if (rawObj[ttOff] == AETHERIC_LUA_TTHREAD) {
                 return reinterpret_cast<lua_State *>(candidate);
             }
         }
@@ -1649,8 +1702,68 @@ void ensureEnvRegistered(lua_State *baseState, void *sc) {
     ModMenuManager::appendLog("Executor environment ready");
 }
 
+static const char kHelperSrc[] =
+    "local clock = os.clock\n"
+    "local last = clock()\n"
+    "local g = getgenv()\n"
+    "local cy = __aeth_can_yield\n"
+    "local isy = coroutine.isyieldable\n"
+    "g.__aeth_y = function()\n"
+    "local t = clock()\n"
+    "if t - last > 0.15 and isy() and (not cy or cy()) then\n"
+    "last = t\n"
+    "task.wait()\n"
+    "last = clock()\n"
+    "end\n"
+    "end\n"
+    "g.__aeth_go = function(id)\n"
+    "if type(id) == \"number\" or (type(id) == \"string\" and id:match(\"^%d+$\")) then id = \"rbxassetid://\" .. id end\n"
+    "return { game:GetService(\"InsertService\"):LoadLocalAsset(id) }\n"
+    "end\n";
+
 void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
     if (!baseState || item.bytecode.empty()) return;
+    static int sHelperGen = 0;
+    int envGen = AethericEnvGeneration();
+    if (envGen > 0 && envGen != sHelperGen) {
+        sHelperGen = envGen;
+        std::string hbc;
+        std::string he;
+        if (compileForRoblox(kHelperSrc, sizeof(kHelperSrc) - 1, hbc, he)) {
+            int hTop = gAPI.luaGetTop(baseState);
+            lua_State *hco = gAPI.luaNewThread ? gAPI.luaNewThread(baseState) : baseState;
+            if (hco) {
+                if (hco != baseState && gAPI.luaGetThreadData && gAPI.off) {
+                    {
+                        std::lock_guard<std::mutex> lock(gBridgeLock);
+                        gThreadIdentities[hco] = 8;
+                    }
+                    void *hExtra = gAPI.luaGetThreadData(hco);
+                    if (isPlausiblePtr(reinterpret_cast<uintptr_t>(hExtra))) {
+                        if (gAPI.off->extraIdentity) {
+                            *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraIdentity) = 8;
+                        }
+                        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraCapabilities) = kFullCapabilities;
+                        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraScript) = 0;
+                        *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraScript + 8) = 0;
+                    }
+                    if (gAPI.sandboxThread && gAPI.luaReplace) {
+                        gAPI.sandboxThread(hco);
+                        gAPI.luaReplace(hco, AETHERIC_LUA_GLOBALSINDEX);
+                    }
+                }
+                AethericAttachThreadEnv(hco);
+                gAPI.luaSetTop(hco, 0);
+                if (bridgeDeserializeBytecode(hco, "=__aeth_helpers", hbc.data(), hbc.size(), 0) == 0) {
+                    gAPI.setProtoCaps(hco, -1, &kFullCapabilities);
+                    bridgeSafePCall(hco, 0, 0, 0);
+                }
+                gAPI.luaSetTop(hco, 0);
+            }
+            gAPI.luaSetTop(baseState, hTop);
+        }
+        ModMenuManager::appendLog("Debug: helpers y=" + std::to_string(AethericEnvHelperType(baseState, "__aeth_y")) + " go=" + std::to_string(AethericEnvHelperType(baseState, "__aeth_go")));
+    }
     if (!item.preview.empty()) {
         AethericCrashReporter::setLastExec(item.preview);
     }
@@ -1670,6 +1783,9 @@ void executeOneOnVMThread(lua_State *baseState, const QueuedScript &item) {
         }
         void *coExtra = gAPI.luaGetThreadData(co);
         if (isPlausiblePtr(reinterpret_cast<uintptr_t>(coExtra))) {
+            if (gAPI.off->extraIdentity) {
+                *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraIdentity) = 8;
+            }
             *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraCapabilities) = kFullCapabilities;
             *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraScript) = 0;
             *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(coExtra) + gAPI.off->extraScript + 8) = 0;
@@ -1740,6 +1856,18 @@ bool AethericScriptBridge::attach() {
 }
 
 void AethericScriptBridge::detach() {
+    {
+        std::lock_guard<std::mutex> lock(gBridgeLock);
+        gLastJob = nullptr;
+        gScriptContext = nullptr;
+        gGlobalState = nullptr;
+        gAttached = false;
+        gPendingRetryScheduled = false;
+        gExecQueue.clear();
+    }
+    for (int i = 0; i < 500 && gExecBusy.load(); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     std::lock_guard<std::mutex> lock(gBridgeLock);
     detachLocked(true);
     gPendingRetryScheduled = false;
@@ -1760,7 +1888,7 @@ int AethericScriptBridge::checkSessionHealth() {
     {
         std::lock_guard<std::mutex> lock(gBridgeLock);
         if (!resolveRobloxLib()) return 0;
-        if (gAttached && !gExecBusy && gLastGameStepMs > 0 && (nowSteadyMs() - gLastGameStepMs) > 10000) {
+        if (gAttached && !gExecBusy.load() && gLastGameStepMs > 0 && (nowSteadyMs() - gLastGameStepMs) > 10000) {
             detachLocked(false);
             timedOutSession = true;
         } else {
@@ -1788,10 +1916,23 @@ bool AethericScriptBridge::executeSource(const std::string &source, std::string 
     }
     std::string srcCopy = source;
     std::thread([srcCopy]() {
+        std::string fetchErr;
+        std::string resolved = preprocessHttpLoadstrings(srcCopy, &fetchErr);
+        if (resolved.empty()) {
+            std::string e = fetchErr.empty() ? std::string("HTTP fetch failed") : fetchErr;
+            ModMenuManager::appendLog("Error: " + e);
+            AethericCrashReporter::reportExecError("fetch", e);
+            return;
+        }
         AethericCrashReporter::setBreadcrumb("execute:compile");
         std::string bytecode;
         std::string compileErr;
-        if (!compileForRoblox(srcCopy.data(), srcCopy.size(), bytecode, compileErr)) {
+        auto t0 = std::chrono::steady_clock::now();
+        std::string rw;
+        if (aethRewriteGetObjects(resolved.data(), resolved.size(), rw)) resolved = rw;
+        bool compiled = compileForRoblox(resolved.data(), resolved.size(), bytecode, compileErr);
+        ModMenuManager::appendLog("Debug: compile src=" + std::to_string(resolved.size()) + " bc=" + std::to_string(bytecode.size()) + " ok=" + std::to_string((int)compiled) + " ms=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+        if (!compiled) {
             std::string e = compileErr.empty() ? std::string("compile error") : compileErr;
             ModMenuManager::appendLog("Error: Script syntax error " + e);
             AethericCrashReporter::reportExecError("compile", e);
@@ -1913,7 +2054,6 @@ void AethericScriptBridge::onStep(void *job) {
             nextScript = std::move(gExecQueue.front());
             gExecQueue.erase(gExecQueue.begin());
             hasNextScript = true;
-            gExecBusy = true;
         }
     }
 
@@ -1921,11 +2061,12 @@ void AethericScriptBridge::onStep(void *job) {
         AethericMenu::onSessionStarted();
     }
 
+    gExecBusy.store(true);
     gInExec = true;
     struct Reset {
         ~Reset() {
             std::lock_guard<std::mutex> lock(gBridgeLock);
-            gExecBusy = false;
+            gExecBusy.store(false);
             gLastGameStepMs = nowSteadyMs();
             gInExec = false;
         }

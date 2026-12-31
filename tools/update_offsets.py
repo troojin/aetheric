@@ -20,8 +20,8 @@ PLAT = {
 
 CHECKS = {
     "luaType": [r"ldr w0, \[x\d+, #0xc\]"],
-    "luaIsCFunction": [r"cmp w\d+, #7", r"ldrb w\d+, \[x\d+, #3\]"],
-    "luaIsLFunction": [r"cmp w\d+, #7", r"ldrb w\d+, \[x\d+, #3\]"],
+    "luaIsCFunction": [r"cmp w\d+, #7", r"ldrb w\d+, \[x\d+, #ISC\]"],
+    "luaIsLFunction": [r"cmp w\d+, #7", r"ldrb w\d+, \[x\d+, #ISC\]"],
     "luaToNumberX": [r"ldr d0, \[x\d+\]", r"str w\d+, \[x\d+\]"],
     "luaToIntegerX": [r"fcvtzs w0, d0", r"str w\d+, \[x\d+\]"],
     "luaPushLightUserdata": [r"mov w\d+, #2$"],
@@ -70,6 +70,9 @@ def verify(binary, header_text, table):
             if i.mnemonic == "ret":
                 break
         blob = "\n".join(text)
+        isc = vals.get("closureIsC", "0x3")
+        isc = (lambda v: str(v) if v < 10 else hex(v))(int(isc, 16)) if re.fullmatch(r"0x[0-9A-Fa-f]+", isc) else "3"
+        need = [n.replace("#ISC", "#" + isc) for n in need]
         miss = [n for n in need if not re.search(n, blob, re.M)]
         if miss:
             bad.append((name, "missing " + " | ".join(miss)))

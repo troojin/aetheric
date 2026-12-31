@@ -106,22 +106,6 @@ static NSData *createSilentWavData(void) {
 }
 
 static void startBackgroundKeepAlive(void) {
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    [session setCategory:AVAudioSessionCategoryPlayback
-             withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                   error:nil];
-    [session setActive:YES error:nil];
-
-    if (!gSilentAudioPlayer) {
-        NSData *wav = createSilentWavData();
-        gSilentAudioPlayer = [[AVAudioPlayer alloc] initWithData:wav error:nil];
-        gSilentAudioPlayer.numberOfLoops = -1;
-        gSilentAudioPlayer.volume = 0.0f;
-        [gSilentAudioPlayer prepareToPlay];
-    }
-    if (gSilentAudioPlayer && !gSilentAudioPlayer.isPlaying) {
-        [gSilentAudioPlayer play];
-    }
     if (gBgTaskId == UIBackgroundTaskInvalid) {
         gBgTaskId = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"aetheric_keepalive" expirationHandler:^{
             if (gBgTaskId != UIBackgroundTaskInvalid) {
@@ -130,6 +114,24 @@ static void startBackgroundKeepAlive(void) {
             }
         }];
     }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                       error:nil];
+        [session setActive:YES error:nil];
+
+        if (!gSilentAudioPlayer) {
+            NSData *wav = createSilentWavData();
+            gSilentAudioPlayer = [[AVAudioPlayer alloc] initWithData:wav error:nil];
+            gSilentAudioPlayer.numberOfLoops = -1;
+            gSilentAudioPlayer.volume = 0.0f;
+            [gSilentAudioPlayer prepareToPlay];
+        }
+        if (gSilentAudioPlayer && !gSilentAudioPlayer.isPlaying) {
+            [gSilentAudioPlayer play];
+        }
+    });
 }
 
 static void stopBackgroundKeepAlive(void) {
@@ -153,11 +155,6 @@ static NSInteger hook_appState(id self, SEL _cmd) {
 }
 
 static void hook_appWillResignActive(id self, SEL _cmd, UIApplication *app) {
-    if (isBgKeepAliveEnabled()) {
-        gBypassedBgLifecycle = YES;
-        startBackgroundKeepAlive();
-        return;
-    }
     uintptr_t (*orig)(id, SEL, uintptr_t) = lookupOrig1Ptr(self, _cmd);
     if (orig) {
         orig(self, _cmd, (uintptr_t)app);
@@ -178,9 +175,7 @@ static void hook_appDidEnterBackground(id self, SEL _cmd, UIApplication *app) {
 
 static void hook_appWillEnterForeground(id self, SEL _cmd, UIApplication *app) {
     stopBackgroundKeepAlive();
-    if (gBypassedBgLifecycle) {
-        return;
-    }
+    gBypassedBgLifecycle = NO;
     uintptr_t (*orig)(id, SEL, uintptr_t) = lookupOrig1Ptr(self, _cmd);
     if (orig) {
         orig(self, _cmd, (uintptr_t)app);
@@ -189,10 +184,7 @@ static void hook_appWillEnterForeground(id self, SEL _cmd, UIApplication *app) {
 
 static void hook_appDidBecomeActive(id self, SEL _cmd, UIApplication *app) {
     stopBackgroundKeepAlive();
-    if (gBypassedBgLifecycle) {
-        gBypassedBgLifecycle = NO;
-        return;
-    }
+    gBypassedBgLifecycle = NO;
     uintptr_t (*orig)(id, SEL, uintptr_t) = lookupOrig1Ptr(self, _cmd);
     if (orig) {
         orig(self, _cmd, (uintptr_t)app);

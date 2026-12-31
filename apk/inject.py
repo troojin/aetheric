@@ -439,7 +439,7 @@ def inject_apk(apk_path, so_path, output_path, keep_package=False):
                         shutil.rmtree(abi_dir)
 
         unaligned = output_path + ".unaligned.apk"
-        with zipfile.ZipFile(unaligned, "w", zipfile.ZIP_DEFLATED) as zout:
+        with zipfile.ZipFile(unaligned, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
             for root_dir, _, files in os.walk(tmp):
                 for file in files:
                     full_path = os.path.join(root_dir, file)

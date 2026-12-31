@@ -496,13 +496,25 @@ public class AethericBridge {
                         }
                     });
                 } else if (t.equals("openUrl")) {
-                    final String u = m.optString("url");
+                    final String u = m.optString("url").trim();
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             try {
                                 Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
-                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                act.startActivity(i);
+                                i.addCategory(Intent.CATEGORY_BROWSABLE);
+                                try {
+                                    act.startActivity(i);
+                                } catch (Throwable e1) {
+                                    Intent i2 = new Intent(i);
+                                    i2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    try {
+                                        act.startActivity(i2);
+                                    } catch (Throwable e2) {
+                                        Intent ch = Intent.createChooser(i2, "Open link");
+                                        ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        act.startActivity(ch);
+                                    }
+                                }
                             } catch (Throwable x) {
                                 if (sOverlay != null) sOverlay.eval("window.Aetheric.toast(" + JSONObject.quote("Couldn't open your browser. The link is copied, paste it in any browser.") + ")");
                             }
@@ -520,6 +532,7 @@ public class AethericBridge {
                     String out;
                     try {
                         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                        c.setUseCaches(false);
                         c.setRequestMethod(method);
                         c.setConnectTimeout(15000);
                         c.setReadTimeout(20000);

@@ -54,7 +54,7 @@ void logJobIfNew(void *job, const void *stats) {
         }
     }
     if (!isNew) return;
-    const AethericOffsets::VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.750.2046");
+    const AethericOffsets::VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.751.1608");
     uintptr_t vt = *reinterpret_cast<const uintptr_t *>(job);
     uintptr_t vtRva = (gRobloxBase && vt >= gRobloxBase) ? (vt - gRobloxBase) : 0;
     void *sc = (off && off->whsjScriptContext)
@@ -101,7 +101,7 @@ bool tryInstallWhsjHook() {
     gRobloxBase = base;
     AethericCrashReporter::setRobloxBase(base);
     AethericCrashReporter::ensureSignalHandlers();
-    const AethericOffsets::VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.750.2046");
+    const AethericOffsets::VersionOffsets *off = AethericOffsets::findOffsetsForVersion("2.751.1608");
     if (!off || !off->whsjVtable) {
         AETH_LOGE("tryInstallWhsjHook: missing whsjVtable offset (off=%p)", reinterpret_cast<const void *>(off));
         return false;

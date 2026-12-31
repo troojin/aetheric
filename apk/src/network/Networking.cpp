@@ -95,7 +95,7 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
                            curUrl.find("://localhost") != std::string::npos ||
                            curUrl.find("://[::1]") != std::string::npos);
         int connTimeoutMs = isLoopback ? 1000 : 20000;
-        int readTimeoutMs = isLoopback ? 1000 : 60000;
+        int readTimeoutMs = isLoopback ? 1000 : 20000;
 
         env->CallVoidMethod(conn, setFollow, JNI_FALSE);
         jstring jMethod = env->NewStringUTF(upperMethod.c_str());
@@ -113,18 +113,20 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
             env->DeleteLocalRef(v);
         }
 
-        if (!curBody.empty() && upperMethod != "GET" && upperMethod != "HEAD") {
+        if (upperMethod != "GET" && upperMethod != "HEAD" && upperMethod != "DELETE") {
             env->CallVoidMethod(conn, setDoOut, JNI_TRUE);
             jobject os = env->CallObjectMethod(conn, getOut);
             if (os && !env->ExceptionCheck()) {
-                jbyteArray arr = env->NewByteArray(static_cast<jsize>(curBody.size()));
-                env->SetByteArrayRegion(arr, 0, static_cast<jsize>(curBody.size()), reinterpret_cast<const jbyte *>(curBody.data()));
                 jclass osCls = env->FindClass("java/io/OutputStream");
-                jmethodID writeId = env->GetMethodID(osCls, "write", "([B)V");
+                if (!curBody.empty()) {
+                    jbyteArray arr = env->NewByteArray(static_cast<jsize>(curBody.size()));
+                    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(curBody.size()), reinterpret_cast<const jbyte *>(curBody.data()));
+                    jmethodID writeId = env->GetMethodID(osCls, "write", "([B)V");
+                    env->CallVoidMethod(os, writeId, arr);
+                    env->DeleteLocalRef(arr);
+                }
                 jmethodID closeId = env->GetMethodID(osCls, "close", "()V");
-                env->CallVoidMethod(os, writeId, arr);
                 env->CallVoidMethod(os, closeId);
-                env->DeleteLocalRef(arr);
                 env->DeleteLocalRef(osCls);
                 env->DeleteLocalRef(os);
             } else if (env->ExceptionCheck()) {
@@ -255,12 +257,17 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
         jstring jCeVal = static_cast<jstring>(env->CallObjectMethod(finalConn, getHdrField, jCeKey));
         env->DeleteLocalRef(jCeKey);
         bool isGzip = false;
+        bool isDeflate = false;
         if (jCeVal) {
             const char *ceStr = env->GetStringUTFChars(jCeVal, nullptr);
-            if (ceStr && equalsIgnoreCase(ceStr, "gzip")) {
-                isGzip = true;
+            if (ceStr) {
+                if (equalsIgnoreCase(ceStr, "gzip") || equalsIgnoreCase(ceStr, "x-gzip")) {
+                    isGzip = true;
+                } else if (equalsIgnoreCase(ceStr, "deflate") || equalsIgnoreCase(ceStr, "x-deflate")) {
+                    isDeflate = true;
+                }
+                env->ReleaseStringUTFChars(jCeVal, ceStr);
             }
-            if (ceStr) env->ReleaseStringUTFChars(jCeVal, ceStr);
             env->DeleteLocalRef(jCeVal);
         }
 
@@ -271,17 +278,18 @@ AethericHTTPResponse AethericNetworking::performRequest(const std::string &url,
             env->ExceptionClear();
             stream = nullptr;
         }
-        if (stream && isGzip) {
-            jclass gzCls = env->FindClass("java/util/zip/GZIPInputStream");
-            jmethodID gzCtor = gzCls ? env->GetMethodID(gzCls, "<init>", "(Ljava/io/InputStream;)V") : nullptr;
-            jobject gzStream = gzCtor ? env->NewObject(gzCls, gzCtor, stream) : nullptr;
-            if (!env->ExceptionCheck() && gzStream) {
+        if (stream && (isGzip || isDeflate)) {
+            const char *clsName = isGzip ? "java/util/zip/GZIPInputStream" : "java/util/zip/InflaterInputStream";
+            jclass zCls = env->FindClass(clsName);
+            jmethodID zCtor = zCls ? env->GetMethodID(zCls, "<init>", "(Ljava/io/InputStream;)V") : nullptr;
+            jobject zStream = zCtor ? env->NewObject(zCls, zCtor, stream) : nullptr;
+            if (!env->ExceptionCheck() && zStream) {
                 env->DeleteLocalRef(stream);
-                stream = gzStream;
+                stream = zStream;
             } else {
                 env->ExceptionClear();
             }
-            if (gzCls) env->DeleteLocalRef(gzCls);
+            if (zCls) env->DeleteLocalRef(zCls);
         }
         if (stream) {
             jclass isCls = env->FindClass("java/io/InputStream");

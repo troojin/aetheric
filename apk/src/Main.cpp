@@ -100,7 +100,11 @@ void *initThread(void *arg) {
         AethericCrashReporter::autoSendCrashReport(pending);
         AETH_LOGW("initThread: pending crash report detected (%zu bytes)", pending.size());
         ModMenuManager::appendLog("System: Previous crash report detected");
-        ModMenuManager::showPendingCrashAlert(pending);
+        ModMenuManager::appendLog("Crash: " + pending.substr(0, 1500));
+    }
+    std::string lastFreeze = AethericCrashReporter::consumeLastFreeze();
+    if (!lastFreeze.empty()) {
+        ModMenuManager::appendLog("Freeze: previous session froze\n" + lastFreeze.substr(0, 1500));
     }
     AETH_LOGI("initThread: calling installAndroidHooks");
     installAndroidHooks();

@@ -18,6 +18,8 @@
 #include "Luau/Parser.h"
 #import "config/Offsets.h"
 #import "runtime/env/API.h"
+#import "runtime/env/Rewrite.h"
+#import "runtime/env/Yield.h"
 #import "runtime/bridge/LuaAPI.h"
 #import "runtime/bridge/ScriptBridge.h"
 #import "menu/Menu.h"
@@ -184,9 +186,21 @@ static const VersionOffsets *selectVersionOffsets() {
 
 static bool compileForRoblox(const char *src, size_t len, std::string &outBytecode, std::string &outError);
 
+struct BridgeCallS {
+    void *func;
+    int nresults;
+};
+
+static void bridgeSyncFCall(lua_State *L, void *ud) {
+    auto *c = reinterpret_cast<BridgeCallS *>(ud);
+    if (gEnvAPI.luaD_call) {
+        gEnvAPI.luaD_call(L, c->func, c->nresults, 0);
+    }
+}
+
 static int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
     const auto *off = gEnvAPI.offsets;
-    if (!L || !off || !gEnvAPI.luaD_pcall || !gEnvAPI.luaF_call || !gEnvAPI.gettop) {
+    if (!L || !off || !gEnvAPI.luaD_pcall || (!gEnvAPI.luaD_call && !gEnvAPI.luaF_call) || !gEnvAPI.gettop) {
         return 2;
     }
     int topIdx = gEnvAPI.gettop(L);
@@ -208,12 +222,8 @@ static int bridgeSafePCall(lua_State *L, int nargs, int nresults, int errfunc) {
             ef = efPtr - stack;
         }
     }
-    struct BridgeCallS {
-        void *func;
-        int nresults;
-    };
     BridgeCallS c{func, nresults};
-    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaF_call, &c, oldFunc, ef);
+    return gEnvAPI.luaD_pcall(L, gEnvAPI.luaD_call ? bridgeSyncFCall : gEnvAPI.luaF_call, &c, oldFunc, ef);
 }
 
 static int importStepGetGlobalC(lua_State *L) {
@@ -1062,7 +1072,7 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
     gEnvAPI.luaD_call = reinterpret_cast<decltype(gEnvAPI.luaD_call)>(at(off->luaDCallYield));
     gEnvAPI.luaD_pcall = reinterpret_cast<decltype(gEnvAPI.luaD_pcall)>(at(off->luaDPcall));
     gEnvAPI.luaF_call = reinterpret_cast<decltype(gEnvAPI.luaF_call)>(at(off->luaFCall));
-    gEnvAPI.pcall = (off->luaDPcall && off->luaFCall) ? bridgeSafePCall : reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall));
+    gEnvAPI.pcall = (off->luaDPcall && (off->luaDCallYield || off->luaFCall)) ? bridgeSafePCall : reinterpret_cast<decltype(gEnvAPI.pcall)>(at(off->luaPCall));
     gEnvAPI.visitgco = reinterpret_cast<decltype(gEnvAPI.visitgco)>(at(off->luaMVisitGco));
     gEnvAPI.newLclosure = reinterpret_cast<decltype(gEnvAPI.newLclosure)>(at(off->luaFNewLclosure));
     gEnvAPI.newCclosure = reinterpret_cast<decltype(gEnvAPI.newCclosure)>(at(off->luaFNewCclosure));
@@ -1199,11 +1209,11 @@ struct CompileJob {
     bool ok;
 };
 
-static void compileForRobloxCore(CompileJob *job) {
+static void compileForRobloxOnce(CompileJob *job, const char *psrc, size_t plen) {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     Luau::ParseOptions parseOptions;
-    Luau::ParseResult parseResult = Luau::Parser::parse(job->src, job->len, names, allocator, parseOptions);
+    Luau::ParseResult parseResult = Luau::Parser::parse(psrc, plen, names, allocator, parseOptions);
     if (!parseResult.errors.empty()) {
         const Luau::ParseError &err = parseResult.errors.front();
         *job->outError = Luau::format(":%d: %s", err.getLocation().begin.line + 1, err.what());
@@ -1213,8 +1223,8 @@ static void compileForRobloxCore(CompileJob *job) {
 
     try {
         Luau::CompileOptions compileOptions;
-        compileOptions.optimizationLevel = job->len > 131072 ? 0 : 1;
-        compileOptions.debugLevel = job->len > 131072 ? 1 : 2;
+        compileOptions.optimizationLevel = 1;
+        compileOptions.debugLevel = plen > 131072 ? 1 : 2;
         compileOptions.typeInfoLevel = 0;
         compileOptions.coverageLevel = 0;
 
@@ -1230,6 +1240,27 @@ static void compileForRobloxCore(CompileJob *job) {
         *job->outError = e.what();
         job->ok = false;
     }
+}
+
+static void compileForRobloxCore(CompileJob *job) {
+    const char *src = job->src;
+    size_t len = job->len;
+    if (len >= 3 && static_cast<unsigned char>(src[0]) == 0xEF &&
+        static_cast<unsigned char>(src[1]) == 0xBB && static_cast<unsigned char>(src[2]) == 0xBF) {
+        src += 3;
+        len -= 3;
+    }
+    while (len > 0 && src[len - 1] == '\0') {
+        len--;
+    }
+    std::string inst;
+    if (len > 16384 && aethInstrument(src, len, inst)) {
+        compileForRobloxOnce(job, inst.data(), inst.size());
+        if (job->ok) return;
+        job->outError->clear();
+        job->outBytecode->clear();
+    }
+    compileForRobloxOnce(job, src, len);
 }
 
 static void *compileForRobloxThreadEntry(void *arg) {
@@ -1265,6 +1296,7 @@ static lua_State *decodeGlobalState(void *scriptContext) {
         return nullptr;
     }
     const VersionOffsets *off = gAPI.off;
+    const uint8_t ttOff = (off->shortVersion && strncmp(off->shortVersion, "2.751.", 6) == 0) ? 0 : 1;
     for (uint32_t idx = 0; idx < 8; idx++) {
         uintptr_t encAddr = reinterpret_cast<uintptr_t>(scriptContext) +
                             off->scriptContextState0 +
@@ -1279,7 +1311,7 @@ static lua_State *decodeGlobalState(void *scriptContext) {
             continue;
         }
         const uint8_t *rawObj = reinterpret_cast<const uint8_t *>(candidate);
-        if (rawObj[1] != AETHERIC_LUA_TTHREAD) {
+        if (rawObj[ttOff] != AETHERIC_LUA_TTHREAD) {
             continue;
         }
         lua_State *L = reinterpret_cast<lua_State *>(candidate);
@@ -1562,6 +1594,9 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
         NSTextCheckingResult *standaloneMatch = standaloneRx ? [standaloneRx firstMatchInString:trimmed options:0 range:NSMakeRange(0, trimmed.length)] : nil;
         if (standaloneMatch && standaloneMatch.numberOfRanges >= 2) {
             NSString *url = [trimmed substringWithRange:[standaloneMatch rangeAtIndex:1]];
+            if ([url.lowercaseString containsString:@"luarmor.net"]) {
+                return current;
+            }
             [AethericCrashReporter setBreadcrumb:"execute:http_fetch"];
             [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Fetching %@", url]];
             AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:nil body:nil];
@@ -1592,7 +1627,10 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
         NSMutableSet<NSString *> *urls = [NSMutableSet set];
         for (NSTextCheckingResult *m in matches) {
             if (m.numberOfRanges >= 2) {
-                [urls addObject:[current substringWithRange:[m rangeAtIndex:1]]];
+                NSString *u = [current substringWithRange:[m rangeAtIndex:1]];
+                if (![u.lowercaseString containsString:@"luarmor.net"]) {
+                    [urls addObject:u];
+                }
             }
         }
         if (urls.count > 1) {
@@ -1617,18 +1655,18 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
                 continue;
             }
             NSString *url = [current substringWithRange:[m rangeAtIndex:1]];
+            if ([url.lowercaseString containsString:@"luarmor.net"]) {
+                continue;
+            }
             NSString *body = cache[url];
             if (!body) {
                 [ModMenuManager appendLog:[NSString stringWithFormat:@"System: Fetching %@", url]];
                 AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:url method:@"GET" headers:nil body:nil];
                 if (!resp.success || !resp.body) {
-                    if (outError) {
-                        *outError = [NSString stringWithFormat:@"HTTP fetch failed (status %ld)", (long)resp.statusCode];
-                    }
-                    return nil;
+                    continue;
                 }
                 if (resp.rawBody.length && ![[NSString alloc] initWithData:resp.rawBody encoding:NSUTF8StringEncoding]) {
-                    return current;
+                    continue;
                 }
                 body = resp.body;
                 cache[url] = body;
@@ -1640,9 +1678,62 @@ static NSString *preprocessHttpLoadstrings(NSString *source, NSString **outError
     return current;
 }
 
+static const char kHelperSrc[] =
+    "local clock = os.clock\n"
+    "local last = clock()\n"
+    "local g = getgenv()\n"
+    "local cy = __aeth_can_yield\n"
+    "local isy = coroutine.isyieldable\n"
+    "g.__aeth_y = function()\n"
+    "local t = clock()\n"
+    "if t - last > 0.15 and isy() and (not cy or cy()) then\n"
+    "last = t\n"
+    "task.wait()\n"
+    "last = clock()\n"
+    "end\n"
+    "end\n"
+    "g.__aeth_go = function(id)\n"
+    "if type(id) == \"number\" or (type(id) == \"string\" and id:match(\"^%d+$\")) then id = \"rbxassetid://\" .. id end\n"
+    "return { game:GetService(\"InsertService\"):LoadLocalAsset(id) }\n"
+    "end\n";
+
 static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
     if (item.bytecode.empty()) {
         return;
+    }
+    static int sHelperGen = 0;
+    int envGen = AethericEnvGeneration();
+    if (envGen > 0 && envGen != sHelperGen) {
+        sHelperGen = envGen;
+        std::string hbc;
+        std::string he;
+        if (compileForRoblox(kHelperSrc, sizeof(kHelperSrc) - 1, hbc, he)) {
+            int hTop = gAPI.luaGetTop(baseState);
+            lua_State *hco = gAPI.luaNewThread(baseState);
+            if (hco) {
+                void *hExtra = gAPI.luaGetThreadData(hco);
+                if (isPlausiblePtr(reinterpret_cast<uintptr_t>(hExtra)) && gAPI.off) {
+                    *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraIdentity) = 8;
+                    *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraCapabilities) = kFullCapabilities;
+                    *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraScript) = 0;
+                    *reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(hExtra) + gAPI.off->extraScript + 8) = 0;
+                }
+                if (gAPI.sandboxThread && gAPI.luaReplace) {
+                    gAPI.sandboxThread(hco);
+                    gAPI.luaReplace(hco, AETHERIC_LUA_GLOBALSINDEX);
+                }
+                AethericAttachThreadEnv(hco);
+                gAPI.luaSetTop(hco, 0);
+                std::string hlErr;
+                if (bridgeLoadCompiled(hco, "=__aeth_helpers", hbc, hlErr) == 0) {
+                    gAPI.setProtoCaps(hco, -1, &kFullCapabilities);
+                    bridgeSafePCall(hco, 0, 0, 0);
+                }
+                gAPI.luaSetTop(hco, 0);
+            }
+            gAPI.luaSetTop(baseState, hTop);
+        }
+        [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: helpers y=%d go=%d", AethericEnvHelperType(baseState, "__aeth_y"), AethericEnvHelperType(baseState, "__aeth_go")]];
     }
     if (!item.preview.empty()) {
         NSString *prevNs = [[NSString alloc] initWithBytes:item.preview.data()
@@ -1691,13 +1782,15 @@ static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
     std::string loadErr;
     int loadStatus = bridgeLoadCompiled(co, "=Aetheric", item.bytecode, loadErr);
     if (loadStatus != 0) {
-        NSString *msg = loadErr.empty()
-            ? @"load error"
-            : [NSString stringWithUTF8String:loadErr.c_str()];
         gAPI.luaSetTop(co, 0);
         gAPI.luaSetTop(baseState, savedTop);
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Failed to load script (%@)", msg]];
-        [AethericCrashReporter reportExecError:@"load" message:msg];
+        @autoreleasepool {
+            NSString *msg = loadErr.empty()
+                ? @"load error"
+                : [NSString stringWithUTF8String:loadErr.c_str()];
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: Failed to load script (%@)", msg]];
+            [AethericCrashReporter reportExecError:@"load" message:msg];
+        }
         return;
     }
 
@@ -1711,8 +1804,10 @@ static void executeOneOnVMThread(lua_State *baseState, QueuedScript &&item) {
     }
     [AethericCrashReporter setBreadcrumb:"execute:done"];
     gAPI.luaSetTop(baseState, savedTop);
-    [ModMenuManager appendLog:@"Script executed successfully"];
-    [AethericMenu trackStatEvent:@"script_executed" eventId:[[NSUUID UUID] UUIDString]];
+    @autoreleasepool {
+        [ModMenuManager appendLog:@"Script executed successfully"];
+        [AethericMenu trackStatEvent:@"script_executed" eventId:[[NSUUID UUID] UUIDString]];
+    }
 }
 
 static uint64_t hook_whsj_step(void *job, const void *stats) {
@@ -1793,7 +1888,6 @@ static void detachLocked(bool clearQueue) {
     }
     gHookedJob = nullptr;
     gOrigVtable = nullptr;
-    gOrigStep = nullptr;
     gScriptContext = nullptr;
     gGlobalState = nullptr;
     gAttached = false;
@@ -1935,6 +2029,25 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
 }
 
 - (void)detach {
+    {
+        ScopedUnfairLock lock(&gBridgeLock);
+        if (gHookedJob && gOrigVtable && isJobInTaskSchedulerLocked(gHookedJob)) {
+            void ***vtSlot = reinterpret_cast<void ***>(gHookedJob);
+            if (*vtSlot == &gCloneVtableStorage[kVtablePrefixSlots]) {
+                *vtSlot = gOrigVtable;
+            }
+        }
+        gHookedJob = nullptr;
+        gOrigVtable = nullptr;
+        gScriptContext = nullptr;
+        gGlobalState = nullptr;
+        gAttached = false;
+        gPendingRetryScheduled = false;
+        gExecQueue.clear();
+    }
+    for (int i = 0; i < 500 && gExecBusy.load(); i++) {
+        usleep(1000);
+    }
     ScopedUnfairLock lock(&gBridgeLock);
     detachLocked(true);
     gPendingRetryScheduled = false;
@@ -1942,7 +2055,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
 
 - (BOOL)isAttached {
     ScopedUnfairLock lock(&gBridgeLock);
-    return attachLocked() ? YES : NO;
+    return (resolveRobloxLib() && gAttached && gHookedJob && gGlobalState != nullptr) ? YES : NO;
 }
 
 - (BOOL)isInGameSession {
@@ -1988,7 +2101,7 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
     bool ready = false;
     {
         ScopedUnfairLock lock(&gBridgeLock);
-        ready = attachLocked() || isInGameSessionInternal();
+        ready = (resolveRobloxLib() && gAttached && gHookedJob && gGlobalState != nullptr) || attachLocked() || isInGameSessionInternal();
     }
     if (!ready) {
         if (errorOut) {
@@ -1999,7 +2112,14 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
 
     NSString *sourceCopy = [source copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *utf8Data = [sourceCopy dataUsingEncoding:NSUTF8StringEncoding];
+        NSString *fetchErr = nil;
+        NSString *resolved = preprocessHttpLoadstrings(sourceCopy, &fetchErr);
+        if (!resolved) {
+            [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@", fetchErr ?: @"HTTP fetch failed"]];
+            [AethericCrashReporter reportExecError:@"fetch" message:fetchErr ?: @"HTTP fetch failed"];
+            return;
+        }
+        NSData *utf8Data = [resolved dataUsingEncoding:NSUTF8StringEncoding];
         if (!utf8Data || utf8Data.length == 0) {
             [ModMenuManager appendLog:@"Error: Empty or invalid UTF-8 script"];
             return;
@@ -2007,7 +2127,17 @@ static void schedulePendingAttachRetry(NSInteger remaining) {
         [AethericCrashReporter setBreadcrumb:"execute:compile"];
         std::string bytecode;
         std::string compileErr;
-        if (!compileForRoblox(static_cast<const char *>(utf8Data.bytes), utf8Data.length, bytecode, compileErr)) {
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        std::string rw;
+        const char *cb = static_cast<const char *>(utf8Data.bytes);
+        size_t cl = utf8Data.length;
+        if (aethRewriteGetObjects(cb, cl, rw)) {
+            cb = rw.data();
+            cl = rw.size();
+        }
+        BOOL compiled = compileForRoblox(cb, cl, bytecode, compileErr);
+        [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: compile src=%lu bc=%lu ok=%d ms=%d", (unsigned long)utf8Data.length, (unsigned long)bytecode.size(), (int)compiled, (int)((CFAbsoluteTimeGetCurrent() - t0) * 1000)]];
+        if (!compiled) {
             NSString *msg = compileErr.empty()
                 ? @"compile error"
                 : [NSString stringWithUTF8String:compileErr.c_str()];

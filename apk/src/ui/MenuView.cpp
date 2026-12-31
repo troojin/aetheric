@@ -457,7 +457,7 @@ void JNICALL nativeOnAppForeground(JNIEnv *env, jclass clazz) {
     std::string pending = AethericCrashReporter::consumePendingCrashReport();
     if (!pending.empty()) {
         AethericCrashReporter::autoSendCrashReport(pending);
-        ModMenuManager::showPendingCrashAlert(pending);
+        ModMenuManager::appendLog("Crash: " + pending.substr(0, 1500));
     }
 }
 
