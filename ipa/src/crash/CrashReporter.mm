@@ -45,7 +45,6 @@ static volatile sig_atomic_t gCrashHandling = 0;
 static volatile sig_atomic_t gInForeground = 1;
 static volatile uint64_t gLastMainAckMs = 0;
 static volatile uint64_t gLastVmPumpMs = 0;
-static volatile uint64_t gStageMs = 0;
 static volatile sig_atomic_t gInSession = 0;
 static volatile sig_atomic_t gFreezeWritten = 0;
 static BOOL gCrashAlertActive = NO;
@@ -344,7 +343,7 @@ static void writeFreezeReport(const char *kind, uint64_t hangMs, uint64_t limitM
         return;
     }
     refreshImageRanges();
-    char buf[8192];
+    char buf[4096];
     size_t pos = 0;
     const size_t cap = sizeof(buf);
     buf[0] = '\0';
@@ -356,8 +355,6 @@ static void writeFreezeReport(const char *kind, uint64_t hangMs, uint64_t limitM
     pos = appendU64(buf, pos, cap, limitMs);
     pos = appendStr(buf, pos, cap, "ms)\nBreadcrumb: ");
     pos = appendStr(buf, pos, cap, gBreadcrumb);
-    pos = appendStr(buf, pos, cap, "\nStageAgeMs: ");
-    pos = appendU64(buf, pos, cap, gStageMs && nowMs() >= gStageMs ? nowMs() - gStageMs : 0);
     pos = appendStr(buf, pos, cap, "\nLastExec: ");
     pos = appendStr(buf, pos, cap, gLastExec);
     pos = appendStr(buf, pos, cap, "\nModMenuBase: ");
@@ -397,14 +394,6 @@ static void checkFreezeState(uint64_t uiThresholdMs, uint64_t vmExecThresholdMs,
     }
 }
 
-static void sendCrashReportToWebhook(NSString *report, void (^done)(BOOL, NSString *));
-static BOOL gFreezeSent = NO;
-
-static NSString *freezeLastPath(void) {
-    if (gCrashPath[0] == '\0') return nil;
-    return [[[NSString stringWithUTF8String:gCrashPath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"freeze_last.txt"];
-}
-
 static void *freezeWatchdogThread(void *arg) {
     (void)arg;
     __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
@@ -415,17 +404,6 @@ static void *freezeWatchdogThread(void *arg) {
             continue;
         }
         checkFreezeState(4500ULL, 9000ULL, 10000ULL);
-        if (!gFreezeWritten) gFreezeSent = NO;
-        if (gFreezeWritten && !gFreezeSent) {
-            gFreezeSent = YES;
-            NSString *rep = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:gCrashPath] encoding:NSUTF8StringEncoding error:nil];
-            if (rep.length) {
-                unlink(gCrashPath);
-                NSString *fp = freezeLastPath();
-                if (fp) [rep writeToFile:fp atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                sendCrashReportToWebhook(rep, nil);
-            }
-        }
         dispatch_async(dispatch_get_main_queue(), ^{
             __atomic_store_n(&gLastMainAckMs, nowMs(), __ATOMIC_RELAXED);
         });
@@ -827,7 +805,7 @@ static NSString *resolveDiscordAvatarUrl(NSString *userId, NSString *avatarRaw, 
 }
 
 static NSString *unsentCrashPath(void) {
-    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     return [(docs.firstObject ?: NSTemporaryDirectory()) stringByAppendingPathComponent:@"crash_unsent.txt"];
 }
 
@@ -1097,14 +1075,39 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
 
 }
 
+static void cleanupLegacyDiagnosticFiles(void) {
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *dir = docs.firstObject;
+    if (dir.length == 0) {
+        return;
+    }
+    NSArray<NSString *> *suffixes = @[
+        @"/aetheric_diag.log",
+        @"/aetheric_last_crash.txt",
+        @"/aetheric_last_stage.txt",
+        @"/crash_unsent.txt",
+        @"/Aetheric/workspace/crash.log",
+        @"/Aetheric/aetheric_diag.log",
+        @"/aeth_hud.log",
+    ];
+    for (NSString *suffix in suffixes) {
+        NSString *path = [dir stringByAppendingString:suffix];
+        const char *fsPath = path.UTF8String;
+        if (fsPath) {
+            unlink(fsPath);
+        }
+    }
+}
+
 @implementation AethericCrashReporter
 
 + (void)install {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        cleanupLegacyDiagnosticFiles();
         gStartNs = nowNs();
         gLastStageNs = gStartNs;
-        NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
         NSString *dir = docs.firstObject ?: NSTemporaryDirectory();
         NSString *path = [dir stringByAppendingPathComponent:@"aetheric_last_crash.txt"];
         NSString *stagePath = [dir stringByAppendingPathComponent:@"aetheric_last_stage.txt"];
@@ -1152,7 +1155,6 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         return;
     }
     strlcpy(gBreadcrumb, tag, sizeof(gBreadcrumb));
-    if (strncmp(tag, "whsj:", 5) != 0) gStageMs = nowMs();
     if (strcmp(tag, "session:ended") == 0) {
         __atomic_store_n(&gInSession, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&gLastVmPumpMs, 0, __ATOMIC_RELAXED);
@@ -1301,22 +1303,12 @@ static void tryPresentAlertWithReport(NSString *report, NSInteger retriesLeft) {
         [[NSFileManager defaultManager] removeItemAtPath:unsentCrashPath() error:nil];
         autoSendCrashReport(unsent, NO, nil);
     }
-    NSString *fzp = freezeLastPath();
-    NSString *fz = fzp ? [NSString stringWithContentsOfFile:fzp encoding:NSUTF8StringEncoding error:nil] : nil;
-    if (fz.length > 0) {
-        [[NSFileManager defaultManager] removeItemAtPath:fzp error:nil];
-        NSString *fshown = fz.length > 1500 ? [fz substringToIndex:1500] : fz;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [ModMenuManager appendLog:[NSString stringWithFormat:@"Freeze: previous session froze\n%@", fshown]];
-        });
-    }
     if (!report || report.length == 0) {
         return;
     }
     autoSendCrashReport(report, NO, nil);
-    NSString *shown = report.length > 1500 ? [report substringToIndex:1500] : report;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Crash: previous session crashed\n%@", shown]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        tryPresentAlertWithReport(report, 15);
     });
 }
 
