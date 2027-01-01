@@ -462,7 +462,6 @@ static NSAttributedString *highlightLuaSource(NSString *src, BOOL enabled, CGFlo
     } @catch (NSException *ex) {
         NSString *log = [NSString stringWithFormat:@"viewDidLoad exception: %@ | %@\n%@\n", ex.name, ex.reason, ex.callStackSymbols];
         NSLog(@"[Aetheric] %@", log);
-        [[AethericVirtualFS shared] writeText:log atRelativePath:@"workspace/crash.log" error:nil];
     }
 }
 
@@ -4057,7 +4056,6 @@ static void (^_onRunHandler)(NSString *) = nil;
     } @catch (NSException *ex) {
         NSString *log = [NSString stringWithFormat:@"setup exception: %@ | %@\n%@\n", ex.name, ex.reason, ex.callStackSymbols];
         NSLog(@"[Aetheric] %@", log);
-        [[AethericVirtualFS shared] writeText:log atRelativePath:@"workspace/crash.log" error:nil];
     }
 }
 
