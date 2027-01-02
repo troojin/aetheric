@@ -130,6 +130,7 @@
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = (method.length > 0 ? method.uppercaseString : @"GET");
     req.timeoutInterval = isLoopback ? 1.0 : 20.0;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     for (NSString *k in headers) {
         id v = headers[k];
         if ([v isKindOfClass:[NSString class]]) {

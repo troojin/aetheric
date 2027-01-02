@@ -1686,17 +1686,6 @@ struct HttpJob {
     int kind = 0;
 };
 
-struct PendingHttp {
-    bool done = false;
-    HttpJob job;
-    AethericHTTPResponse resp;
-    std::chrono::steady_clock::time_point t0;
-};
-
-std::mutex gHttpLock;
-std::unordered_map<int, PendingHttp> gHttpPending;
-int gHttpNextId = 1;
-int gHttpWaitRef = 0;
 
 void getTableFieldAny(lua_State *L, int tblIdx, const char *k1, const char *k2) {
     gEnvLua.getfield(L, tblIdx, k1);
@@ -1857,176 +1846,32 @@ void pushRequestResult(lua_State *L, const AethericHTTPResponse &resp) {
         if (kv.first.empty()) continue;
         gEnvLua.pushlstring(L, kv.second.data(), kv.second.size());
         gEnvLua.setfield(L, rhIdx, kv.first.c_str());
+        std::string lk = kv.first;
+        for (char &c : lk) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (lk != kv.first) {
+            gEnvLua.pushlstring(L, kv.second.data(), kv.second.size());
+            gEnvLua.setfield(L, rhIdx, lk.c_str());
+        }
     }
     gEnvLua.setfield(L, resIdx, "Headers");
 }
 
-const char *httpFailMsg(const HttpJob &j) {
-    return j.kind == 2 ? "HTTP POST failed" : "HTTP request failed";
-}
-
-static std::string extractHttpHost(const std::string &url) {
-    size_t hs = url.find("://");
-    std::string dh = url.substr(hs == std::string::npos ? 0 : hs + 3);
-    size_t slash = dh.find('/');
-    return slash == std::string::npos ? dh : dh.substr(0, slash);
-}
-
-int l_http_poll(lua_State *L) {
-    int ok = 0;
-    int id = gEnvLua.tointegerx(L, 1, &ok);
-    int state = 0;
-    HttpJob j;
-    AethericHTTPResponse resp;
-    std::chrono::steady_clock::time_point t0;
-    {
-        std::lock_guard<std::mutex> lock(gHttpLock);
-        auto it = gHttpPending.find(id);
-        if (it == gHttpPending.end()) {
-            state = 0;
-        } else if (!it->second.done) {
-            state = 1;
-        } else {
-            state = 2;
-            j = std::move(it->second.job);
-            resp = std::move(it->second.resp);
-            t0 = it->second.t0;
-            gHttpPending.erase(it);
-        }
+std::string httpErrorText(const AethericHTTPResponse &resp) {
+    if (resp.statusCode > 0) {
+        return "HTTP " + std::to_string(resp.statusCode) + " (" + (resp.statusMessage.empty() ? std::string("Error") : resp.statusMessage) + ")";
     }
-    if (state == 1) {
-        gEnvLua.pushinteger(L, 0);
-        return 1;
-    }
-    if (state == 0) {
-        envClearNamecallHttpYield(L);
-        gEnvLua.pushinteger(L, 2);
-        gEnvLua.pushstring(L, "HTTP request lost");
-        return 2;
-    }
-    if (j.kind == 0 || !resp.success) {
-        int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
-        ModMenuManager::appendLog("Debug: http< " + j.method + " " + extractHttpHost(j.url) + " ok=" + std::to_string((int)resp.success) +
-                                  " code=" + std::to_string((int)resp.statusCode) + " len=" + std::to_string(resp.body.size()) + " ms=" + std::to_string(ms));
-    }
-    if (j.kind == 0) {
-        gEnvLua.pushinteger(L, 1);
-        pushRequestResult(L, resp);
-        return 2;
-    }
-    if (!resp.success) {
-        envClearNamecallHttpYield(L);
-        gEnvLua.pushinteger(L, 2);
-        gEnvLua.pushstring(L, httpFailMsg(j));
-        return 2;
-    }
-    gEnvLua.pushinteger(L, 1);
-    gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
-    return 2;
-}
-
-void prepareHttpWait(lua_State *L) {
-    static const char kSrc[] =
-        "local poll = ... "
-        "local w = (task and task.wait) or wait "
-        "if type(w) ~= \"function\" then return nil end "
-        "return function(id) "
-        "while true do "
-        "local st, v = poll(id) "
-        "if st == 1 then return v end "
-        "if st == 2 then error(v, 0) end "
-        "w() "
-        "end "
-        "end";
-    int savedTop = gEnvLua.gettop(L);
-    if (gEnvLua.compile_and_load(L, kSrc, sizeof(kSrc) - 1, "=httpwait") != 0) {
-        gEnvLua.settop(L, savedTop);
-        return;
-    }
-    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
-    if (gRenvRef != 0 && gEnvLua.getref && gEnvLua.setfenv) {
-        gEnvLua.getref(L, gRenvRef);
-        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
-            gEnvLua.setfenv(L, -2);
-        } else {
-            gEnvLua.settop(L, -2);
-        }
-    }
-    gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
-    if (gGenvRef != 0 && gEnvLua.getref) {
-        gEnvLua.getref(L, gGenvRef);
-        auto *gv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-        auto *pv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -2));
-        if (gv && gv->tt == AETHERIC_LUA_TTABLE && pv && pv->tt == AETHERIC_LUA_TFUNCTION && gEnvLua.offsets) {
-            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(pv->value) + gEnvLua.offsets->closureEnv) = reinterpret_cast<void *>(gv->value);
-        }
-        gEnvLua.settop(L, -2);
-    }
-    if (envSafePCall(L, 1, 1, 0) != 0) {
-        gEnvLua.settop(L, savedTop);
-        return;
-    }
-    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
-        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
-        gHttpWaitRef = gEnvLua.ref(L, -1);
-    }
-    gEnvLua.settop(L, savedTop);
-}
-
-int startHttpJob(const HttpJob &j) {
-    int id;
-    {
-        std::lock_guard<std::mutex> lock(gHttpLock);
-        if (gHttpPending.size() > 512) {
-            for (auto it = gHttpPending.begin(); it != gHttpPending.end();) {
-                it = it->second.done ? gHttpPending.erase(it) : std::next(it);
-            }
-        }
-        id = gHttpNextId++;
-        gHttpPending[id].job = j;
-        gHttpPending[id].t0 = std::chrono::steady_clock::now();
-    }
-    std::thread([id, j]() {
-        AethericHTTPResponse r = AethericNetworking::performRequest(j.url, j.method, j.headers, j.body);
-        std::lock_guard<std::mutex> lock(gHttpLock);
-        auto it = gHttpPending.find(id);
-        if (it != gHttpPending.end()) {
-            it->second.resp = std::move(r);
-            it->second.done = true;
-        }
-    }).detach();
-    return id;
+    return resp.statusMessage.empty() ? std::string("HttpError: ConnFail") : "HttpError: " + resp.statusMessage;
 }
 
 int runHttpJob(lua_State *L, const HttpJob &j) {
-    if (!gHttpForceSync && envCanYield(L)) {
-        if (gHttpWaitRef == 0) prepareHttpWait(L);
-        if (gHttpWaitRef != 0) {
-            int id = startHttpJob(j);
-            gEnvLua.settop(L, 0);
-            gEnvLua.getref(L, gHttpWaitRef);
-            gEnvLua.pushinteger(L, id);
-            void *fn = gEnvLua.toobject(L, 1);
-            gEnvLua.luaD_call(L, fn, AETHERIC_LUA_MULTRET, 1);
-            const auto *off = gEnvLua.offsets;
-            uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-            if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) return -1;
-            return gEnvLua.gettop(L);
-        }
-    }
-    size_t hs = j.url.find("://");
-    std::string dh = j.url.substr(hs == std::string::npos ? 0 : hs + 3);
-    dh = dh.substr(0, dh.find('/'));
-    ModMenuManager::appendLog("Debug: http> " + j.method + " " + dh);
-    auto t0 = std::chrono::steady_clock::now();
     AethericHTTPResponse resp = AethericNetworking::performRequest(j.url, j.method, j.headers, j.body);
-    ModMenuManager::appendLog("Debug: http< " + dh + " ok=" + std::to_string((int)resp.success) + " code=" + std::to_string((int)resp.statusCode) + " ms=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
     if (j.kind == 0) {
         pushRequestResult(L, resp);
         return 1;
     }
-    if (!resp.success) return envRaiseError(L, httpFailMsg(j));
+    if (!resp.success) return envRaiseError(L, httpErrorText(resp).c_str());
     gEnvLua.pushlstring(L, resp.body.data(), resp.body.size());
     return 1;
 }
@@ -2096,27 +1941,10 @@ std::string envAssetRootDirectory(void) {
     return AethericVirtualFS::shared().workspacePath();
 }
 
-int envHttpCont(lua_State *L, int status) {
-    (void)status;
-    return gEnvLua.gettop(L);
-}
-
-bool gHttpForceSync = false;
-
-void envDbg(lua_State *L, const char *tag, int r) {
-    int n = gEnvLua.gettop(L);
-    int t = n > 0 ? gEnvLua.type(L, -1) : -1;
-    size_t l = 0;
-    if (t == AETHERIC_LUA_TSTRING) gEnvLua.tolstring(L, -1, &l);
-    ModMenuManager::appendLog(std::string("Debug: ") + tag + " r=" + std::to_string(r) + " top=" + std::to_string(n) + " type=" + std::to_string(t) + " len=" + std::to_string(l));
-}
-
 int envHttpGetImpl(lua_State *L) {
     HttpJob j;
     if (!parseGetJob(L, j)) return 0;
-    int r = runHttpJob(L, j);
-    envDbg(L, "httpget", r);
-    return r;
+    return runHttpJob(L, j);
 }
 
 int envHttpPostImpl(lua_State *L) {
@@ -2205,16 +2033,16 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "isfolder", l_isfolder);
     envRegisterFunction(L, envIdx, "delfolder", l_delfolder);
     envRegisterFunction(L, envIdx, "listfiles", l_listfiles);
-    envRegisterFunction(L, envIdx, "loadfile", l_loadfile, envCompileCont);
+    envRegisterFunction(L, envIdx, "loadfile", l_loadfile);
     envRegisterFunction(L, envIdx, "dofile", l_dofile);
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "identifyexecutor", l_identifyexecutor);
     envRegisterFunction(L, envIdx, "getexecutorname", l_getexecutorname);
     envRegisterFunction(L, envIdx, "gethwid", l_gethwid);
-    envRegisterAliases(L, kRequestAliases, sizeof(kRequestAliases) / sizeof(kRequestAliases[0]), l_request, envHttpCont);
-    envRegisterAliases(L, kHttpGetAliases, sizeof(kHttpGetAliases) / sizeof(kHttpGetAliases[0]), envHttpGetImpl, envHttpCont);
-    envRegisterAliases(L, kHttpPostAliases, sizeof(kHttpPostAliases) / sizeof(kHttpPostAliases[0]), envHttpPostImpl, envHttpCont);
+    envRegisterAliases(L, kRequestAliases, sizeof(kRequestAliases) / sizeof(kRequestAliases[0]), l_request);
+    envRegisterAliases(L, kHttpGetAliases, sizeof(kHttpGetAliases) / sizeof(kHttpGetAliases[0]), envHttpGetImpl);
+    envRegisterAliases(L, kHttpPostAliases, sizeof(kHttpPostAliases) / sizeof(kHttpPostAliases[0]), envHttpPostImpl);
     envRegisterAliases(L, kWsConnectAliases, sizeof(kWsConnectAliases) / sizeof(kWsConnectAliases[0]), l_websocket_connect);
     gEnvLua.settop(L, envIdx);
 }
@@ -2283,11 +2111,6 @@ void envPumpWebSocketQueue(lua_State *L) {
 }
 
 void envResetLibState(void) {
-    {
-        std::lock_guard<std::mutex> lock(gHttpLock);
-        gHttpPending.clear();
-    }
-    gHttpWaitRef = 0;
     {
         std::lock_guard<std::mutex> lock(gAssetLock);
         gCustomAssetMap.clear();

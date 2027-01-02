@@ -110,7 +110,6 @@ typedef struct AethericLuaAPI {
     void (*set_proto_caps)(lua_State *L, int idx, const uint64_t *capsPtr);
     int (*compile_and_load)(lua_State *L, const char *source, size_t len, const char *chunkname);
     int (*compile_source)(const char *source, size_t len, void (*cb)(const char *bc, size_t bcLen, void *ud), void *ud);
-    int (*compile_to_bc)(const char *source, size_t len, void (*onOk)(const char *bc, size_t bcLen, void *ud), void (*onErr)(const char *err, size_t errLen, void *ud), void *ud);
     int (*load_compiled)(lua_State *L, const char *chunkname, const char *bc, size_t bcLen);
     int (*lua_error)(lua_State *L);
     int (*task_spawn)(lua_State *L);

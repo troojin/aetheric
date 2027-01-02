@@ -952,17 +952,6 @@ struct HttpJob {
     int kind;
 };
 
-struct PendingHttp {
-    bool done;
-    HttpJob job;
-    AethericHTTPResponse *resp;
-    CFAbsoluteTime t0;
-};
-
-static os_unfair_lock gHttpLock = OS_UNFAIR_LOCK_INIT;
-static std::unordered_map<int, PendingHttp> gHttpPending;
-static int gHttpNextId = 1;
-static int gHttpWaitRef = 0;
 
 static void getTableFieldAny(lua_State *L, int tblIdx, const char *k1, const char *k2) {
     gEnvLua.getfield(L, tblIdx, k1);
@@ -1181,6 +1170,11 @@ static void pushRequestResult(lua_State *L, AethericHTTPResponse *resp) {
         if (!ks) continue;
         gEnvLua.pushstring(L, v.UTF8String ?: "");
         gEnvLua.setfield(L, rhIdx, ks);
+        NSString *lk = k.lowercaseString;
+        if (![lk isEqualToString:k]) {
+            gEnvLua.pushstring(L, v.UTF8String ?: "");
+            gEnvLua.setfield(L, rhIdx, lk.UTF8String);
+        }
     }
     gEnvLua.setfield(L, resIdx, "Headers");
 }
@@ -1196,134 +1190,9 @@ static void pushBodyResult(lua_State *L, AethericHTTPResponse *resp) {
 
 static void logHttpFailure(const HttpJob &j, AethericHTTPResponse *resp) {
     NSString *what = (j.kind == 2) ? @"HttpPost" : @"HttpGet";
-    [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@ failed (status %ld) for %@", what, (long)resp.statusCode, j.url ?: @""]];
-}
-
-static int l_http_poll(lua_State *L) {
-    int ok = 0;
-    int id = gEnvLua.tointegerx(L, 1, &ok);
-    int state = 0;
-    HttpJob j{};
-    AethericHTTPResponse *resp = nil;
-    CFAbsoluteTime t0 = 0;
-    os_unfair_lock_lock(&gHttpLock);
-    auto it = gHttpPending.find(id);
-    if (it == gHttpPending.end()) {
-        state = 0;
-    } else if (!it->second.done) {
-        state = 1;
-    } else {
-        state = 2;
-        j = it->second.job;
-        resp = it->second.resp;
-        t0 = it->second.t0;
-        gHttpPending.erase(it);
-    }
-    os_unfair_lock_unlock(&gHttpLock);
-    if (state == 1) {
-        gEnvLua.pushinteger(L, 0);
-        return 1;
-    }
-    if (state == 0) {
-        envClearNamecallHttpYield(L);
-        gEnvLua.pushinteger(L, 2);
-        gEnvLua.pushstring(L, "HTTP request lost");
-        return 2;
-    }
-    if (j.kind == 0 || !resp.success) {
-        NSString *dh = [NSURL URLWithString:j.url].host ?: @"?";
-        NSUInteger rlen = resp.rawBody.length ? resp.rawBody.length : resp.body.length;
-        int ms = static_cast<int>((CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
-        [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http< %@ %@ ok=%d code=%d len=%zu ms=%d", j.method, dh, (int)resp.success, (int)resp.statusCode, (size_t)rlen, ms]];
-    }
-    if (j.kind == 0) {
-        gEnvLua.pushinteger(L, 1);
-        pushRequestResult(L, resp);
-        return 2;
-    }
-    if (!resp.success) {
-        envClearNamecallHttpYield(L);
-        logHttpFailure(j, resp);
-        gEnvLua.pushinteger(L, 2);
-        gEnvLua.pushstring(L, "HTTP request failed");
-        return 2;
-    }
-    gEnvLua.pushinteger(L, 1);
-    pushBodyResult(L, resp);
-    return 2;
-}
-
-static void prepareHttpWait(lua_State *L) {
-    static const char kSrc[] =
-        "local poll = ... "
-        "local w = (task and task.wait) or wait "
-        "if type(w) ~= \"function\" then return nil end "
-        "return function(id) "
-        "while true do "
-        "local st, v = poll(id) "
-        "if st == 1 then return v end "
-        "if st == 2 then error(v, 0) end "
-        "w() "
-        "end "
-        "end";
-    int savedTop = gEnvLua.gettop(L);
-    if (gEnvLua.compile_and_load(L, kSrc, sizeof(kSrc) - 1, "=httpwait") != 0) {
-        gEnvLua.settop(L, savedTop);
-        return;
-    }
-    gEnvLua.set_proto_caps(L, -1, &AETHERIC_FULL_CAPS);
-    if (gRenvRef != 0 && gEnvLua.getref && gEnvLua.setfenv) {
-        gEnvLua.getref(L, gRenvRef);
-        if (gEnvLua.type(L, -1) == AETHERIC_LUA_TTABLE) {
-            gEnvLua.setfenv(L, -2);
-        } else {
-            gEnvLua.settop(L, -2);
-        }
-    }
-    gEnvLua.pushcclosurek(L, l_http_poll, "poll", 0, nullptr);
-    if (gGenvRef != 0 && gEnvLua.getref) {
-        gEnvLua.getref(L, gGenvRef);
-        auto *gv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-        auto *pv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -2));
-        if (gv && gv->tt == AETHERIC_LUA_TTABLE && pv && pv->tt == AETHERIC_LUA_TFUNCTION && gEnvLua.offsets) {
-            *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(pv->value) + gEnvLua.offsets->closureEnv) = reinterpret_cast<void *>(gv->value);
-        }
-        gEnvLua.settop(L, -2);
-    }
-    if (envSafePCall(L, 1, 1, 0) != 0) {
-        gEnvLua.settop(L, savedTop);
-        return;
-    }
-    auto *tv = reinterpret_cast<AethericTValue *>(gEnvLua.toobject(L, -1));
-    if (tv && tv->tt == AETHERIC_LUA_TFUNCTION) {
-        envMarkExecutorClosure(reinterpret_cast<void *>(tv->value));
-        gHttpWaitRef = gEnvLua.ref(L, -1);
-    }
-    gEnvLua.settop(L, savedTop);
-}
-
-static int startHttpJob(HttpJob j) {
-    int id;
-    os_unfair_lock_lock(&gHttpLock);
-    if (gHttpPending.size() > 512) {
-        for (auto it = gHttpPending.begin(); it != gHttpPending.end();) {
-            it = it->second.done ? gHttpPending.erase(it) : std::next(it);
-        }
-    }
-    id = gHttpNextId++;
-    gHttpPending[id] = PendingHttp{false, j, nil, CFAbsoluteTimeGetCurrent()};
-    os_unfair_lock_unlock(&gHttpLock);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        AethericHTTPResponse *r = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers bodyData:j.bodyData];
-        os_unfair_lock_lock(&gHttpLock);
-        auto it = gHttpPending.find(id);
-        if (it != gHttpPending.end()) {
-            it->second.done = true;
-            it->second.resp = r;
-        }
-        os_unfair_lock_unlock(&gHttpLock);
-    });
-    return id;
+    NSURL *u = [NSURL URLWithString:j.url ?: @""];
+    NSString *where = u ? [NSString stringWithFormat:@"%@%@", u.host ?: @"", u.path ?: @""] : @"?";
+    [ModMenuManager appendLog:[NSString stringWithFormat:@"Error: %@ failed (status %ld) for %@", what, (long)resp.statusCode, where]];
 }
 
 static int httpCont(lua_State *L, int status) {
@@ -1331,38 +1200,23 @@ static int httpCont(lua_State *L, int status) {
     return gEnvLua.gettop(L);
 }
 
-static int runHttpJob(lua_State *L, HttpJob &j) {
-    if (!gHttpForceSync && envCanYield(L)) {
-        if (gHttpWaitRef == 0) {
-            prepareHttpWait(L);
-        }
-        if (gHttpWaitRef != 0) {
-            int id = startHttpJob(j);
-            gEnvLua.settop(L, 0);
-            gEnvLua.getref(L, gHttpWaitRef);
-            gEnvLua.pushinteger(L, id);
-            void *fn = gEnvLua.toobject(L, 1);
-            gEnvLua.luaD_call(L, fn, AETHERIC_LUA_MULTRET, 1);
-            const auto *off = gEnvLua.offsets;
-            uint8_t st = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(L) + off->luaStateStatus);
-            if (st == AETHERIC_LUA_YIELD || st == AETHERIC_LUA_BREAK || st == AETHERIC_LUA_BREAK_ALT) {
-                return -1;
-            }
-            return gEnvLua.gettop(L);
-        }
+static NSString *httpErrorText(AethericHTTPResponse *resp) {
+    if (resp.statusCode > 0) {
+        return [NSString stringWithFormat:@"HTTP %ld (%@)", (long)resp.statusCode, resp.statusMessage.length ? resp.statusMessage : @"Error"];
     }
-    NSString *dh = [NSURL URLWithString:j.url].host ?: @"?";
-    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http> %@ %@", j.method, dh]];
-    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    return resp.statusMessage.length ? [NSString stringWithFormat:@"HttpError: %@", resp.statusMessage] : @"HttpError: ConnFail";
+}
+
+static int runHttpJob(lua_State *L, HttpJob &j) {
     AethericHTTPResponse *resp = [AethericNetworking performRequestWithURL:j.url method:j.method headers:j.headers bodyData:j.bodyData];
-    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: http< %@ ok=%d code=%d ms=%d", dh, (int)resp.success, (int)resp.statusCode, (int)((CFAbsoluteTimeGetCurrent() - t0) * 1000)]];
     if (j.kind == 0) {
         pushRequestResult(L, resp);
         return 1;
     }
     if (!resp.success) {
         logHttpFailure(j, resp);
-        return envRaiseError(L, "HTTP request failed");
+        NSString *msg = httpErrorText(resp);
+        return envRaiseError(L, msg.UTF8String);
     }
     pushBodyResult(L, resp);
     return 1;
@@ -1660,7 +1514,7 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     envRegisterFunction(L, envIdx, "isfolder", l_isfolder);
     envRegisterFunction(L, envIdx, "delfolder", l_delfolder);
     envRegisterFunction(L, envIdx, "listfiles", l_listfiles);
-    envRegisterFunction(L, envIdx, "loadfile", l_loadfile, envCompileCont);
+    envRegisterFunction(L, envIdx, "loadfile", l_loadfile);
     envRegisterFunction(L, envIdx, "dofile", l_dofile);
     envRegisterFunction(L, envIdx, "getcustomasset", l_getcustomasset);
     envRegisterFunction(L, envIdx, "getsynasset", l_getcustomasset);
@@ -1672,26 +1526,9 @@ void envRegisterFilesystemAndNetworkLibs(lua_State *L, int envIdx) {
     gEnvLua.settop(L, envIdx);
 }
 
-int envHttpCont(lua_State *L, int status) {
-    (void)status;
-    return gEnvLua.gettop(L);
-}
-
-bool gHttpForceSync = false;
-
-void envDbg(lua_State *L, const char *tag, int r) {
-    int n = gEnvLua.gettop(L);
-    int t = n > 0 ? gEnvLua.type(L, -1) : -1;
-    size_t l = 0;
-    if (t == AETHERIC_LUA_TSTRING) gEnvLua.tolstring(L, -1, &l);
-    [ModMenuManager appendLog:[NSString stringWithFormat:@"Debug: %s r=%d top=%d type=%d len=%zu", tag, r, n, t, l]];
-}
-
 int envHttpGetImpl(lua_State *L) {
     [AethericCrashReporter setBreadcrumb:"lua:httpget"];
-    int r = l_httpget(L);
-    envDbg(L, "httpget", r);
-    return r;
+    return l_httpget(L);
 }
 
 int envHttpPostImpl(lua_State *L) {
@@ -1820,10 +1657,6 @@ void envPumpWebSocketQueue(lua_State *L) {
 }
 
 void envResetLibState(void) {
-    os_unfair_lock_lock(&gHttpLock);
-    gHttpPending.clear();
-    os_unfair_lock_unlock(&gHttpLock);
-    gHttpWaitRef = 0;
     os_unfair_lock_lock(&gWsLock);
     for (auto &kv : gWsInstances) {
         if (kv.second.clientRef) {

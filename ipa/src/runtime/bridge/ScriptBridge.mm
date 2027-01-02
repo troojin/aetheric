@@ -1090,18 +1090,6 @@ static void populateEnvAPI(intptr_t slide, const VersionOffsets *off) {
         cb(bc.data(), bc.size(), ud);
         return 0;
     };
-    gEnvAPI.compile_to_bc = [](const char *src, size_t srcLen, void (*onOk)(const char *bc, size_t bcLen, void *ud), void (*onErr)(const char *err, size_t errLen, void *ud), void *ud) -> int {
-        if (!src || !onOk) return 1;
-        std::string bc;
-        std::string err;
-        if (!compileForRoblox(src, srcLen, bc, err)) {
-            if (err.empty()) err = "compile error";
-            if (onErr) onErr(err.data(), err.size(), ud);
-            return 1;
-        }
-        onOk(bc.data(), bc.size(), ud);
-        return 0;
-    };
     gEnvAPI.load_compiled = [](lua_State *L, const char *chunkname, const char *bc, size_t bcLen) -> int {
         if (!L || !bc || bcLen == 0) {
             if (gEnvAPI.pushstring) gEnvAPI.pushstring(L, "empty bytecode");
